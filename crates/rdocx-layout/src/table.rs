@@ -1789,7 +1789,7 @@ fn layout_cell_content(
                     paint: std::sync::Arc::new(paint),
                     tb_rl_exact_baseline: None,
                     border_group_before: false,
-                    source_node: source,
+                    source_node: Some(source),
                     structure_id: None,
                     reflow_direction,
                 }));
@@ -1932,7 +1932,7 @@ fn layout_control_cell_content(
                     paint: std::sync::Arc::new(paint),
                     tb_rl_exact_baseline: None,
                     border_group_before: false,
-                    source_node: source,
+                    source_node: Some(source),
                     structure_id: None,
                     reflow_direction,
                 }));
