@@ -73,9 +73,8 @@ pub enum AnchoredContent {
         /// Fill colour, or `None` for `a:noFill` and for fills we cannot
         /// resolve. An unfilled shape draws no body, only its text.
         fill: Option<Color>,
-        /// Outline colour and width in points, or `None` for no outline, one
-        /// left to the shape style, and a colour we cannot resolve.
-        outline: Option<(Color, f64)>,
+        /// Outline stroke colour and width in points from `a:ln`.
+        stroke: Option<(Color, f64)>,
         /// Laid-out paragraphs of the shape's text box.
         text: Vec<ParagraphBlock>,
         /// Space between the shape's edges and its text, in points: left,
@@ -87,10 +86,6 @@ pub enum AnchoredContent {
 /// DrawingML's text box insets where `bodyPr` names none: 0.1 inch left and
 /// right, 0.05 inch top and bottom (ECMA-376 §21.1.2.1.1).
 pub const DEFAULT_TEXT_INSETS: [f64; 4] = [7.2, 3.6, 7.2, 3.6];
-
-/// An outline's width where `a:ln` names none: Word's default shape outline,
-/// three quarters of a point.
-pub const DEFAULT_OUTLINE_WIDTH: f64 = 0.75;
 
 /// The preset geometries we can draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1982,121 +1977,35 @@ pub struct ParagraphBlock {
     /// Vertical space kept clear above the first line, for a drawing this
     /// paragraph must clear rather than flow beside.
     pub content_offset_top: f64,
-    /// The paragraph's style, the default paragraph style when it names
-    /// none: what contextual spacing compares between neighbours.
-    pub style: Option<Arc<str>>,
-    /// `w:contextualSpacing`: this paragraph's own space before and after is
-    /// dropped next to a paragraph of the same style
-    /// ([`collapse_contextual_spacing`]).
+    /// Word paragraph spacing metadata used across adjacent paragraphs
+    /// (`beforeAutospacing`, `afterAutospacing`, `contextualSpacing` and
+    /// canonical resolved paragraph style ID).
+    pub(crate) spacing_context: ParagraphSpacingContext,
+    /// Comment anchors recorded within this paragraph in tracked view.
+    pub(crate) comment_anchors: Vec<CommentAnchor>,
+    /// Word `w:framePr` positioning properties for a framed body paragraph.
+    pub(crate) frame: Option<Box<rdocx_oxml::CT_FramePr>>,
+}
+
+/// A comment anchor recorded within a paragraph during tracked layout.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CommentAnchor {
+    pub id: i32,
+    pub line_index: usize,
+    pub start_x: f64,
+    pub end_x: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ParagraphSpacingContext {
+    pub before_autospacing: bool,
+    pub after_autospacing: bool,
     pub contextual_spacing: bool,
-    /// `w:framePr`: where Word lifts this paragraph out of the text flow.
-    pub frame: Option<TextFrame>,
-}
-
-/// A paragraph Word places in a text frame (`w:framePr`) instead of the flow.
-///
-/// Only header and footer stories place frames today
-/// (`paginator::render_hf_blocks`), which is where Word's page number gallery
-/// puts them. A body paragraph keeps its flow position, a drop cap is not a
-/// frame here, and text beside a frame does not wrap around it: those remain
-/// F-311.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TextFrame {
-    /// `w:w`. `None` sizes the frame to its widest line.
-    pub width: Option<f64>,
-    pub horizontal: FramePlacement,
-    pub vertical: FramePlacement,
-    /// `w:wrap="notBeside"`: no text sits beside the frame, so it keeps the
-    /// vertical space of its lines in the flow.
-    pub in_flow: bool,
-}
-
-/// One axis of a frame's position: an alignment within the anchor's box, or
-/// an offset from the box's leading edge when there is none.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FramePlacement {
-    pub anchor: FrameAnchor,
-    pub align: Option<FrameAlign>,
-    pub offset: f64,
-}
-
-/// `w:hAnchor` and `w:vAnchor`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameAnchor {
-    Page,
-    Margin,
-    /// The column horizontally, the anchoring paragraph vertically.
-    Text,
-}
-
-/// `w:xAlign` and `w:yAlign`, with left and top as `Start`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameAlign {
-    Start,
-    Center,
-    End,
-    Inside,
-    Outside,
-}
-
-impl TextFrame {
-    /// The frame a `w:framePr` places, or `None` for a drop cap.
-    ///
-    /// An omitted anchor is the column and the paragraph, which is what Word's
-    /// frame dialog starts from and what LibreOffice assumes on import.
-    pub fn from_ct(frame: &rdocx_oxml::properties::CT_FramePr) -> Option<Self> {
-        if matches!(frame.drop_cap.as_deref(), Some("drop" | "margin")) {
-            return None;
-        }
-        let anchor = |value: Option<&str>| match value {
-            Some("page") => FrameAnchor::Page,
-            Some("margin") => FrameAnchor::Margin,
-            _ => FrameAnchor::Text,
-        };
-        let align = |value: Option<&str>| match value? {
-            "left" | "top" => Some(FrameAlign::Start),
-            "center" => Some(FrameAlign::Center),
-            "right" | "bottom" => Some(FrameAlign::End),
-            "inside" => Some(FrameAlign::Inside),
-            "outside" => Some(FrameAlign::Outside),
-            _ => None,
-        };
-        Some(TextFrame {
-            width: frame
-                .w
-                .map(|width| width.to_pt())
-                .filter(|width| *width > 0.0),
-            horizontal: FramePlacement {
-                anchor: anchor(frame.h_anchor.as_deref()),
-                align: align(frame.x_align.as_deref()),
-                offset: frame.x.map_or(0.0, |x| x.to_pt()),
-            },
-            vertical: FramePlacement {
-                anchor: anchor(frame.v_anchor.as_deref()),
-                align: align(frame.y_align.as_deref()),
-                offset: frame.y.map_or(0.0, |y| y.to_pt()),
-            },
-            in_flow: frame.wrap.as_deref() == Some("notBeside"),
-        })
-    }
-}
-
-impl FramePlacement {
-    /// The frame's leading edge, given the anchor box `(start, length)` and
-    /// the frame's own length along this axis. `odd` says whether the page is
-    /// a right-hand page, which is where inside and outside turn.
-    pub fn resolve(self, (start, length): (f64, f64), size: f64, odd: bool) -> f64 {
-        match self.align {
-            None => start + self.offset,
-            Some(FrameAlign::Start) => start,
-            Some(FrameAlign::Center) => start + (length - size) / 2.0,
-            Some(FrameAlign::End) => start + length - size,
-            Some(FrameAlign::Inside) if odd => start,
-            Some(FrameAlign::Inside) => start + length - size,
-            Some(FrameAlign::Outside) if odd => start + length - size,
-            Some(FrameAlign::Outside) => start,
-        }
-    }
+    pub style_id: Option<String>,
+    /// True when `lineRule="auto"` has a multiplier > 1.0 (ungridded), so
+    /// trailing inter-line leading sits below the last line on a page and does
+    /// not push that line onto the next page.
+    pub multiple_line_spacing: bool,
 }
 
 /// Complete painted width of a supported paragraph border edge.
@@ -2141,119 +2050,192 @@ pub(crate) fn paragraph_border_groups(paragraphs: &[Option<&ParagraphBlock>]) ->
         .collect()
 }
 
-pub(crate) fn collapse_shared_border_groups(blocks: &mut [SharedLayoutBlock]) {
-    if !blocks.iter().any(|block| {
-        block
-            .paragraph()
-            .is_some_and(|paragraph| paragraph.borders.is_some())
-    }) {
-        return;
-    }
-    let paragraphs = blocks
-        .iter()
-        .map(|block| block.paragraph().map(|paragraph| paragraph.block))
-        .collect::<Vec<_>>();
-    let groups = paragraph_border_groups(&paragraphs);
-    for (block, (top, bottom)) in blocks.iter_mut().zip(groups) {
-        if !top && !bottom {
-            continue;
-        }
-        match block {
-            SharedLayoutBlock::Paragraph {
-                block, semantics, ..
-            } => {
-                semantics.border_group_before = top;
-                Arc::make_mut(block).remove_group_border_edges(top, bottom)
-            }
-            SharedLayoutBlock::Owned {
-                block,
-                border_group_before,
-                ..
-            } => {
-                *border_group_before = top;
-                if let LayoutBlock::Paragraph(paragraph) = block.as_mut() {
-                    paragraph.remove_group_border_edges(top, bottom);
-                }
-            }
-            SharedLayoutBlock::Table { .. } => {}
-        }
-    }
-}
-
-/// Which facing spacing contextual spacing drops, per paragraph of one flow
-/// (`None` for a table, which separates its neighbours): `(before, after)`.
+/// Suppress spacing between adjacent paragraphs of the same style when
+/// `w:contextualSpacing` is active (ECMA-376 §17.3.1.9).
 ///
-/// Word drops a paragraph's own space before when the paragraph above is of
-/// the same style, and its own space after when the paragraph below is, if
-/// the paragraph asks for it (`w:contextualSpacing`, as the List Paragraph
-/// style does). Each paragraph's flag governs only its own spacing.
-pub(crate) fn contextual_spacing_drops(
+/// Returns `(suppress_before, suppress_after)` for each entry.
+pub(crate) fn paragraph_contextual_spacing(
     paragraphs: &[Option<&ParagraphBlock>],
 ) -> Vec<(bool, bool)> {
     let same_style = |left: Option<&ParagraphBlock>, right: Option<&ParagraphBlock>| {
-        matches!((left, right), (Some(left), Some(right))
-            if left.style.is_some() && left.style == right.style)
+        matches!(
+            (left, right),
+            (Some(left), Some(right))
+                if !right.page_break_before
+                    && left.spacing_context.style_id == right.spacing_context.style_id
+        )
     };
     (0..paragraphs.len())
         .map(|index| {
-            let Some(paragraph) = paragraphs[index] else {
-                return (false, false);
-            };
-            if !paragraph.contextual_spacing {
-                return (false, false);
-            }
-            let previous = index.checked_sub(1).and_then(|i| paragraphs[i]);
-            let next = paragraphs.get(index + 1).copied().flatten();
-            (
-                same_style(previous, Some(paragraph)),
-                same_style(Some(paragraph), next),
-            )
+            let cur = paragraphs[index];
+            let suppress_before = index > 0
+                && cur.is_some_and(|p| p.spacing_context.contextual_spacing)
+                && same_style(paragraphs[index - 1], cur);
+            let suppress_after = index + 1 < paragraphs.len()
+                && cur.is_some_and(|p| p.spacing_context.contextual_spacing)
+                && same_style(cur, paragraphs[index + 1]);
+            (suppress_before, suppress_after)
         })
         .collect()
 }
 
-impl ParagraphBlock {
-    /// Drops the spacing [`contextual_spacing_drops`] chose.
-    pub(crate) fn drop_contextual_spacing(&mut self, (before, after): (bool, bool)) {
-        if before {
-            self.space_before = 0.0;
-        }
-        if after {
-            self.space_after = 0.0;
-        }
+/// Unmutated neighbor snapshot for 1-neighbor border-group and contextual
+/// spacing collapse during lazy prefix block preparation.
+#[derive(Clone)]
+pub(crate) struct ParagraphNeighborKey {
+    borders: Option<CT_PBdr>,
+    indent_left: f64,
+    indent_right: f64,
+    page_break_before: bool,
+    style_id: Option<String>,
+    contextual_spacing: bool,
+}
+
+impl ParagraphNeighborKey {
+    pub(crate) fn from_block(block: &SharedLayoutBlock) -> Option<Self> {
+        let paragraph = block.paragraph()?;
+        Some(Self {
+            borders: paragraph.borders.clone(),
+            indent_left: paragraph.indent_left,
+            indent_right: paragraph.indent_right,
+            page_break_before: paragraph.page_break_before,
+            style_id: paragraph.spacing_context.style_id.clone(),
+            contextual_spacing: paragraph.spacing_context.contextual_spacing,
+        })
+    }
+
+    fn borders_join(left: Option<&Self>, right: Option<&Self>) -> bool {
+        matches!(
+            (left, right),
+            (Some(left), Some(right))
+                if !right.page_break_before
+                    && left.borders.is_some()
+                    && left.borders == right.borders
+                    && left
+                        .borders
+                        .as_ref()
+                        .is_some_and(|borders| borders.between.is_none())
+                    && left.indent_left == right.indent_left
+                    && left.indent_right == right.indent_right
+        )
+    }
+
+    fn same_style(left: Option<&Self>, right: Option<&Self>) -> bool {
+        matches!(
+            (left, right),
+            (Some(left), Some(right))
+                if !right.page_break_before && left.style_id == right.style_id
+        )
     }
 }
 
-/// [`contextual_spacing_drops`] over a section's shared blocks. A cached
-/// paragraph is copied before it changes, so the cache keeps its own.
-pub(crate) fn collapse_shared_contextual_spacing(blocks: &mut [SharedLayoutBlock]) {
-    if !blocks.iter().any(|block| {
+fn apply_block_collapse_flags(
+    block: &mut SharedLayoutBlock,
+    top: bool,
+    bottom: bool,
+    suppress_before: bool,
+    suppress_after: bool,
+) {
+    if !top && !bottom && !suppress_before && !suppress_after {
+        return;
+    }
+    match block {
+        SharedLayoutBlock::Paragraph {
+            block, semantics, ..
+        } => {
+            if top || bottom {
+                semantics.border_group_before = top;
+                Arc::make_mut(block).remove_group_border_edges(top, bottom);
+            }
+            if suppress_before {
+                let para = Arc::make_mut(block);
+                para.space_before = 0.0;
+                para.spacing_context.before_autospacing = false;
+            }
+            if suppress_after {
+                let para = Arc::make_mut(block);
+                para.space_after = 0.0;
+                para.spacing_context.after_autospacing = false;
+            }
+        }
+        SharedLayoutBlock::Owned {
+            block,
+            border_group_before,
+            ..
+        } => {
+            if top || bottom {
+                *border_group_before = top;
+            }
+            if let LayoutBlock::Paragraph(paragraph) = block.as_mut() {
+                if top || bottom {
+                    paragraph.remove_group_border_edges(top, bottom);
+                }
+                if suppress_before {
+                    paragraph.space_before = 0.0;
+                    paragraph.spacing_context.before_autospacing = false;
+                }
+                if suppress_after {
+                    paragraph.space_after = 0.0;
+                    paragraph.spacing_context.after_autospacing = false;
+                }
+            }
+        }
+        SharedLayoutBlock::Table { .. } => {}
+    }
+}
+
+/// Apply the exact 1-neighbor border-group and contextual-spacing collapse to
+/// one block using unmutated neighbor keys.
+pub(crate) fn apply_shared_border_collapse(
+    block: &mut SharedLayoutBlock,
+    prev: Option<&ParagraphNeighborKey>,
+    cur: Option<&ParagraphNeighborKey>,
+    next: Option<&ParagraphNeighborKey>,
+) {
+    let Some(cur_key) = cur else {
+        return;
+    };
+    let top = ParagraphNeighborKey::borders_join(prev, Some(cur_key));
+    let bottom = ParagraphNeighborKey::borders_join(Some(cur_key), next);
+    let suppress_before =
+        cur_key.contextual_spacing && ParagraphNeighborKey::same_style(prev, Some(cur_key));
+    let suppress_after =
+        cur_key.contextual_spacing && ParagraphNeighborKey::same_style(Some(cur_key), next);
+    apply_block_collapse_flags(block, top, bottom, suppress_before, suppress_after);
+}
+
+pub(crate) fn collapse_shared_border_groups(blocks: &mut [SharedLayoutBlock]) {
+    let has_borders = blocks.iter().any(|block| {
         block
             .paragraph()
-            .is_some_and(|paragraph| paragraph.contextual_spacing)
-    }) {
+            .is_some_and(|paragraph| paragraph.borders.is_some())
+    });
+    let has_contextual = blocks.iter().any(|block| {
+        block
+            .paragraph()
+            .is_some_and(|paragraph| paragraph.spacing_context.contextual_spacing)
+    });
+    if !has_borders && !has_contextual {
         return;
     }
     let paragraphs = blocks
         .iter()
         .map(|block| block.paragraph().map(|paragraph| paragraph.block))
         .collect::<Vec<_>>();
-    let drops = contextual_spacing_drops(&paragraphs);
-    for (block, drop) in blocks.iter_mut().zip(drops) {
-        if drop == (false, false) {
-            continue;
-        }
-        match block {
-            SharedLayoutBlock::Paragraph { block, .. } => {
-                Arc::make_mut(block).drop_contextual_spacing(drop)
-            }
-            SharedLayoutBlock::Owned { block, .. } => {
-                if let LayoutBlock::Paragraph(paragraph) = block.as_mut() {
-                    paragraph.drop_contextual_spacing(drop);
-                }
-            }
-            SharedLayoutBlock::Table { .. } => {}
-        }
+    let groups = if has_borders {
+        paragraph_border_groups(&paragraphs)
+    } else {
+        vec![(false, false); paragraphs.len()]
+    };
+    let contextual = if has_contextual {
+        paragraph_contextual_spacing(&paragraphs)
+    } else {
+        vec![(false, false); paragraphs.len()]
+    };
+    for ((block, (top, bottom)), (suppress_before, suppress_after)) in
+        blocks.iter_mut().zip(groups).zip(contextual)
+    {
+        apply_block_collapse_flags(block, top, bottom, suppress_before, suppress_after);
     }
 }
 
@@ -2351,8 +2333,8 @@ pub fn build_paragraph_block(
         structure_id: None,
         reflow: None,
         content_offset_top: 0.0,
-        style: None,
-        contextual_spacing: false,
+        spacing_context: ParagraphSpacingContext::default(),
+        comment_anchors: Vec::new(),
         frame: None,
     };
     block.add_border_padding();
@@ -2380,14 +2362,14 @@ mod tests {
                 false,
                 true,
             );
-            block.style = Some(Arc::from(style));
-            block.contextual_spacing = contextual;
+            block.spacing_context.style_id = Some(style.to_owned());
+            block.spacing_context.contextual_spacing = contextual;
             block
         };
         let normal = paragraph("Normal", false);
         let item = paragraph("ListParagraph", true);
         let plain_item = paragraph("ListParagraph", false);
-        let drops = contextual_spacing_drops(&[
+        let drops = paragraph_contextual_spacing(&[
             Some(&normal),
             Some(&item),
             Some(&item),
@@ -2459,8 +2441,8 @@ mod tests {
             structure_id: None,
             reflow: None,
             content_offset_top: 0.0,
-            style: None,
-            contextual_spacing: false,
+            spacing_context: ParagraphSpacingContext::default(),
+            comment_anchors: Vec::new(),
             frame: None,
         };
         assert!((block.content_height() - 26.0).abs() < 0.01);
