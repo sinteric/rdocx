@@ -221,7 +221,7 @@ fn read_doc_pr_decorative(reader: &mut NsReader<&[u8]>) -> Result<bool> {
                     element,
                     path.len(),
                     path.last().copied().unwrap_or(true),
-                    matches!(namespace, ResolveResult::Bound(Namespace(uri)) if uri == drawing_ns::A.as_bytes()),
+                    matches!(namespace, ResolveResult::Bound(Namespace(uri)) if oxml_core::xml::is_same_ooxml_namespace(uri, drawing_ns::A)),
                     matches!(namespace, ResolveResult::Bound(Namespace(uri)) if uri == DECORATIVE_NAMESPACE.as_bytes()),
                     reader.decoder(),
                 )?;
@@ -488,12 +488,11 @@ pub struct CT_Shape {
     /// outline. `None` covers both `a:noFill` and a fill we cannot resolve,
     /// such as a theme colour.
     pub solid_fill: Option<String>,
-    /// Outline colour as RRGGBB, from `a:ln/a:solidFill`. `None` covers
-    /// `a:noFill`, an outline left to the shape style, and a colour we cannot
-    /// resolve, such as a theme colour.
-    pub line_color: Option<String>,
-    /// Outline width from `a:ln@w`, `None` when the outline names none.
-    pub line_width: Option<Emu>,
+    /// Solid outline stroke colour as RRGGBB from `a:ln/a:solidFill/a:srgbClr`.
+    pub stroke_color: Option<String>,
+    /// Outline stroke width in EMUs from `a:ln/@w` (default 9525 = 0.75 pt when
+    /// stroke_color is present).
+    pub stroke_width_emu: Option<i64>,
     /// Text box insets from `wps:bodyPr`, `lIns`, `tIns`, `rIns` and `bIns`
     /// in that order, each `None` where the attribute is absent and
     /// DrawingML's default applies.
@@ -518,15 +517,23 @@ pub struct CT_Shape {
 /// here must not be serialised again or the element ends up duplicated.
 pub fn parse_alternate_content(raw: &[u8], inherited_prefixes: &[String]) -> Option<CT_Drawing> {
     crate::document::admit_word_xml(raw, inherited_prefixes, None).ok()?;
-    parse_alternate_content_admitted(raw, inherited_prefixes)
+    parse_alternate_content_admitted(raw, inherited_prefixes, None)
 }
 
 pub(crate) fn parse_alternate_content_admitted(
     raw: &[u8],
     inherited_prefixes: &[String],
+    capture: Option<&crate::document::ParseCaptureWork<'_>>,
 ) -> Option<CT_Drawing> {
-    let raw = crate::text::raw_with_external_bindings(raw, &namespace_bindings(inherited_prefixes))
-        .ok()?;
+    let raw = crate::text::raw_with_external_bindings_and_map(
+        raw,
+        &namespace_bindings(inherited_prefixes),
+        None,
+        None,
+        capture,
+    )
+    .ok()?
+    .0;
     let mut reader = NsReader::from_reader(raw.as_slice());
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
@@ -590,8 +597,11 @@ pub(crate) fn parse_alternate_content_admitted(
                         .read_to_end_into(quick_xml::name::QName(&name), &mut Vec::new())
                         .ok()?;
                     let physical = &raw[offset..reader.buffer_position() as usize];
-                    let scoped =
-                        crate::text::raw_with_external_bindings(physical, &bindings).ok()?;
+                    let scoped = crate::text::raw_with_external_bindings_and_map(
+                        physical, &bindings, None, None, capture,
+                    )
+                    .ok()?
+                    .0;
                     let mut qualified = NsReader::from_reader(scoped.as_slice());
                     let mut owner_buffer = Vec::new();
                     let mut owner_depth = 0_usize;
@@ -639,10 +649,13 @@ pub(crate) fn parse_alternate_content_admitted(
                     };
                     let drawing_prefixes =
                         crate::numbering::word_prefixes_at(&start, &prefixes, None).ok()?;
-                    let drawing = CT_Drawing::from_xml_with_prefixes(
+                    let drawing = CT_Drawing::from_xml_with_prefixes_in(
                         &mut projection,
                         &drawing_prefixes,
                         &choice_prefixes,
+                        None,
+                        None,
+                        capture,
                     )
                     .ok()?;
                     return (drawing.anchor.is_some() || drawing.inline.is_some())
@@ -664,44 +677,22 @@ pub(crate) fn parse_alternate_content_admitted(
     None
 }
 
-/// What [`parse_shape_props`] reads out of a captured `wps:spPr`.
-#[derive(Debug, Default, PartialEq)]
-struct ShapeProps {
-    preset: Option<String>,
-    fill: Option<String>,
-    line_color: Option<String>,
-    line_width: Option<Emu>,
-}
-
-/// Pull the preset geometry, the solid fill and the outline out of a captured
-/// `wps:spPr`.
+/// Pull the preset geometry and solid fill out of a captured `wps:spPr`.
 ///
 /// The fill has to be told apart from the outline colour. Both are written as
-/// `a:srgbClr`, and the outline sits inside `a:ln`, so a colour at or below an
-/// `a:ln` is the outline's and any other is the fill's.
-fn parse_shape_props(raw: &[u8]) -> ShapeProps {
+/// `a:srgbClr`, and the outline sits inside `a:ln`, so anything at or below an
+/// `a:ln` is skipped.
+fn parse_shape_props(raw: &[u8]) -> (Option<String>, Option<String>, Option<String>, Option<i64>) {
     let mut reader = Reader::from_reader(raw);
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut preset = None;
     let mut fill = None;
-    let mut line_color = None;
-    let mut line_width = None;
+    let mut stroke_color = None;
+    let mut stroke_width_emu = None;
+    let mut stroke_no_fill = false;
     let mut ln_depth = 0usize;
     let mut in_solid_fill = false;
-    let srgb = |e: &BytesStart| {
-        e.attributes()
-            .flatten()
-            .find(|attr| attr.key.as_ref() == b"val")
-            .and_then(|attr| std::str::from_utf8(&attr.value).ok().map(str::to_string))
-    };
-    let width = |e: &BytesStart| {
-        e.attributes()
-            .flatten()
-            .find(|attr| attr.key.as_ref() == b"w")
-            .and_then(|attr| std::str::from_utf8(&attr.value).ok()?.parse().ok())
-            .map(Emu)
-    };
 
     // Only a Start can open a scope. A self-closing a:ln or a:solidFill has no
     // children, so it must not change the depth or the fill flag.
@@ -712,12 +703,20 @@ fn parse_shape_props(raw: &[u8]) -> ShapeProps {
                 let name = e.name();
                 let local = name.as_ref();
                 if matches_local_name(local, b"ln") {
-                    if ln_depth == 0 {
-                        line_width = width(e);
-                    }
                     ln_depth += 1;
+                    if ln_depth == 1 {
+                        for attr in e.attributes().flatten() {
+                            if attr.key.as_ref() == b"w" {
+                                stroke_width_emu = std::str::from_utf8(&attr.value)
+                                    .ok()
+                                    .and_then(|s| s.parse::<i64>().ok());
+                            }
+                        }
+                    }
                 } else if matches_local_name(local, b"solidFill") {
                     in_solid_fill = true;
+                } else if matches_local_name(local, b"noFill") && ln_depth > 0 {
+                    stroke_no_fill = true;
                 } else if matches_local_name(local, b"prstGeom") {
                     for attr in e.attributes().flatten() {
                         if attr.key.as_ref() == b"prst" {
@@ -725,15 +724,15 @@ fn parse_shape_props(raw: &[u8]) -> ShapeProps {
                         }
                     }
                 } else if matches_local_name(local, b"srgbClr") && in_solid_fill {
-                    // srgbClr can carry children such as a:alpha, so it turns
-                    // up as a Start as well as an Empty.
-                    let slot = if ln_depth == 0 {
-                        &mut fill
-                    } else {
-                        &mut line_color
-                    };
-                    if slot.is_none() {
-                        *slot = srgb(e);
+                    let val = e.attributes().flatten().find_map(|attr| {
+                        (attr.key.as_ref() == b"val")
+                            .then(|| std::str::from_utf8(&attr.value).ok().map(str::to_string))
+                            .flatten()
+                    });
+                    if ln_depth == 0 && fill.is_none() {
+                        fill = val;
+                    } else if ln_depth == 1 && !stroke_no_fill && stroke_color.is_none() {
+                        stroke_color = val;
                     }
                 }
             }
@@ -746,17 +745,18 @@ fn parse_shape_props(raw: &[u8]) -> ShapeProps {
                             preset = std::str::from_utf8(&attr.value).ok().map(str::to_string);
                         }
                     }
-                } else if matches_local_name(local, b"ln") && ln_depth == 0 {
-                    // An outline with no fill child is the shape style's.
-                    line_width = width(e);
+                } else if matches_local_name(local, b"noFill") && ln_depth > 0 {
+                    stroke_no_fill = true;
                 } else if matches_local_name(local, b"srgbClr") && in_solid_fill {
-                    let slot = if ln_depth == 0 {
-                        &mut fill
-                    } else {
-                        &mut line_color
-                    };
-                    if slot.is_none() {
-                        *slot = srgb(e);
+                    let val = e.attributes().flatten().find_map(|attr| {
+                        (attr.key.as_ref() == b"val")
+                            .then(|| std::str::from_utf8(&attr.value).ok().map(str::to_string))
+                            .flatten()
+                    });
+                    if ln_depth == 0 && fill.is_none() {
+                        fill = val;
+                    } else if ln_depth == 1 && !stroke_no_fill && stroke_color.is_none() {
+                        stroke_color = val;
                     }
                 }
             }
@@ -776,12 +776,11 @@ fn parse_shape_props(raw: &[u8]) -> ShapeProps {
         buf.clear();
     }
 
-    ShapeProps {
-        preset,
-        fill,
-        line_color,
-        line_width,
+    if stroke_no_fill {
+        stroke_color = None;
+        stroke_width_emu = None;
     }
+    (preset, fill, stroke_color, stroke_width_emu)
 }
 
 /// The text box insets a `wps:bodyPr` names, in `CT_Shape::insets` order.
@@ -1070,13 +1069,14 @@ impl CT_Anchor {
     }
 
     fn from_xml_admitted(reader: &mut NsReader<&[u8]>, start: &BytesStart) -> Result<Self> {
-        Self::from_xml_admitted_in(reader, start, None)
+        Self::from_xml_admitted_in(reader, start, None, None)
     }
 
     fn from_xml_admitted_in(
         reader: &mut NsReader<&[u8]>,
         start: &BytesStart,
         mapped: Option<(&crate::document::WordFieldInput, &[u8])>,
+        capture: Option<&crate::document::ParseCaptureWork<'_>>,
     ) -> Result<Self> {
         let cursor = mapped.map(|(input, raw)| input.cursor(raw)).transpose()?;
         let AnchorAttributes {
@@ -1253,18 +1253,19 @@ impl CT_Anchor {
                         // fill out of them separately, so the fill colour is
                         // not confused with the outline colour.
                         let raw = capture_ns_element(reader, e)?;
-                        let props = parse_shape_props(&raw);
+                        let (preset, solid_fill, stroke_color, stroke_width_emu) =
+                            parse_shape_props(&raw);
                         let s = shape.get_or_insert_with(CT_Shape::default);
-                        s.preset = props.preset;
-                        s.solid_fill = props.fill;
-                        s.line_color = props.line_color;
-                        s.line_width = props.line_width;
+                        s.preset = preset;
+                        s.solid_fill = solid_fill;
+                        s.stroke_color = stroke_color;
+                        s.stroke_width_emu = stroke_width_emu;
                     } else if matches_local_name(ename.as_ref(), b"bodyPr") && shape.is_some() {
                         // Its children (autofit and the like) are not modelled
                         // and are read past by this loop.
                         shape.get_or_insert_with(CT_Shape::default).insets = body_insets(e);
                     } else if action == DrawingChildAction::TextBox {
-                        let body = text_box_body(reader, e, cursor.as_ref(), event_start)?;
+                        let body = text_box_body(reader, e, cursor.as_ref(), event_start, capture)?;
                         let shape = shape.get_or_insert_with(CT_Shape::default);
                         shape.text_body = Some(body);
                     } else if action == DrawingChildAction::Blip {
@@ -1336,23 +1337,39 @@ impl CT_Anchor {
     }
 
     pub fn to_xml<W: std::io::Write>(&self, writer: &mut Writer<W>) -> Result<()> {
-        self.to_xml_in(writer, None)
+        self.to_xml_in(writer, None, None)
+    }
+
+    #[doc(hidden)]
+    pub fn to_xml_with_body_work<W: std::io::Write>(
+        &self,
+        writer: &mut Writer<W>,
+        capture: &crate::document::ParseCaptureWork<'_>,
+    ) -> Result<()> {
+        self.to_xml_in(writer, None, Some(capture))
     }
 
     fn to_xml_in<W: std::io::Write>(
         &self,
         writer: &mut Writer<W>,
         emission: Option<&crate::text::FieldXmlEmission>,
+        capture: Option<&crate::document::ParseCaptureWork<'_>>,
     ) -> Result<()> {
         crate::document::admit_word_model(crate::document::WordOwner::Anchor(self))?;
         // If we have raw XML from parsing, use it for perfect round-trip
         if let Some(ref raw) = self.raw_xml {
+            if let Some(capture) = capture {
+                capture.admit_namespace(0)?;
+            }
             writer.write_indent()?;
             writer.get_mut().write_all(raw)?;
             return Ok(());
         }
 
         let payload = drawing_payload(&self.embed_id, self.chart_rel_id.as_deref())?;
+        if let Some(capture) = capture {
+            capture.admit_namespace(0)?;
+        }
 
         let mut buf = itoa::Buffer::new();
         let mut anchor = crate::text::FieldXmlStart::new("wp:anchor", emission)?;
@@ -1499,6 +1516,8 @@ pub struct CT_Inline {
     /// Raw XML bytes for the entire wp:inline element (used for round-trip preservation).
     /// When present, to_xml uses this instead of structured serialization.
     pub raw_xml: Option<Vec<u8>>,
+    /// Shape content, when the inline drawing holds a `wps:wsp` rather than a picture.
+    pub shape: Option<CT_Shape>,
 }
 
 impl CT_Inline {
@@ -1516,6 +1535,7 @@ impl CT_Inline {
             name: None,
             source_rect: None,
             raw_xml: None,
+            shape: None,
         }
     }
 
@@ -1534,6 +1554,7 @@ impl CT_Inline {
             name: Some("Chart".to_owned()),
             source_rect: None,
             raw_xml: None,
+            shape: None,
         }
     }
 
@@ -1549,11 +1570,20 @@ impl CT_Inline {
                 format!("\0{name}\0{}", String::from_utf8_lossy(uri.as_ref()))
             })
             .collect();
-        crate::document::admit_word_reader(reader, &prefixes, b"inline", Some(drawing_ns::WP))?;
-        Self::from_xml_admitted(reader)
+        let admitted =
+            crate::document::admit_word_reader(reader, &prefixes, b"inline", Some(drawing_ns::WP))?;
+        let capture = admitted.body_capture().ok_or_else(|| {
+            crate::OxmlError::InvalidValue("Body raw namespace accounting state unavailable".into())
+        })?;
+        let inline = Self::from_xml_admitted(reader, Some(&capture))?;
+        capture.finish()?;
+        Ok(inline)
     }
 
-    fn from_xml_admitted(reader: &mut NsReader<&[u8]>) -> Result<Self> {
+    fn from_xml_admitted(
+        reader: &mut NsReader<&[u8]>,
+        capture: Option<&crate::document::ParseCaptureWork<'_>>,
+    ) -> Result<Self> {
         let mut cx = Emu(0);
         let mut cy = Emu(0);
         let mut description = None;
@@ -1562,9 +1592,11 @@ impl CT_Inline {
         let mut name = None;
         let mut source_rect = None;
         let mut doc_pr_id = None;
+        let mut shape: Option<CT_Shape> = None;
         let mut buf = Vec::new();
 
         loop {
+            let event_start = reader.buffer_position();
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Empty(ref e)) => {
                     let ename = e.name();
@@ -1600,16 +1632,34 @@ impl CT_Inline {
                 }
                 Ok(Event::Start(ref e)) => {
                     let ename = e.name();
+                    let is_word_text_box = {
+                        let (namespace, local) = reader.resolver().resolve_element(e.name());
+                        namespace_matches(&namespace, crate::namespace::W_NS, b"w")
+                            && local.as_ref() == b"txbxContent"
+                    };
                     let action = DrawingChildAction::for_name(
                         DrawingContainerKind::Inline,
                         ename.as_ref(),
                         false,
                         canonical_wp_element(reader, e, b"docPr"),
-                        false,
+                        is_word_text_box,
                     );
                     if action == DrawingChildAction::SourceRect {
                         source_rect = Some(parse_source_rect(e)?);
                         reader.read_to_end_into(ename, &mut Vec::new())?;
+                    } else if action == DrawingChildAction::ShapeProperties {
+                        let raw = capture_ns_element(reader, e)?;
+                        let (preset, solid_fill, stroke_color, stroke_width_emu) =
+                            parse_shape_props(&raw);
+                        let s = shape.get_or_insert_with(CT_Shape::default);
+                        s.preset = preset;
+                        s.solid_fill = solid_fill;
+                        s.stroke_color = stroke_color;
+                        s.stroke_width_emu = stroke_width_emu;
+                    } else if action == DrawingChildAction::TextBox {
+                        let body = text_box_body(reader, e, None, event_start, capture)?;
+                        let s = shape.get_or_insert_with(CT_Shape::default);
+                        s.text_body = Some(body);
                     } else if action == DrawingChildAction::Blip {
                         reader.read_to_end_into(ename, &mut Vec::new())?;
                     } else if action == DrawingChildAction::DocPr {
@@ -1660,26 +1710,43 @@ impl CT_Inline {
             name,
             source_rect,
             raw_xml: None, // Will be set by CT_Drawing::from_xml
+            shape,
         })
     }
 
     pub fn to_xml<W: std::io::Write>(&self, writer: &mut Writer<W>) -> Result<()> {
-        self.to_xml_in(writer, None)
+        self.to_xml_in(writer, None, None)
+    }
+
+    #[doc(hidden)]
+    pub fn to_xml_with_body_work<W: std::io::Write>(
+        &self,
+        writer: &mut Writer<W>,
+        capture: &crate::document::ParseCaptureWork<'_>,
+    ) -> Result<()> {
+        self.to_xml_in(writer, None, Some(capture))
     }
 
     fn to_xml_in<W: std::io::Write>(
         &self,
         writer: &mut Writer<W>,
         emission: Option<&crate::text::FieldXmlEmission>,
+        capture: Option<&crate::document::ParseCaptureWork<'_>>,
     ) -> Result<()> {
         // If we have raw XML from parsing, use it for perfect round-trip
         if let Some(ref raw) = self.raw_xml {
+            if let Some(capture) = capture {
+                capture.admit_namespace(0)?;
+            }
             writer.write_indent()?;
             writer.get_mut().write_all(raw)?;
             return Ok(());
         }
 
         let payload = drawing_payload(&self.embed_id, self.chart_rel_id.as_deref())?;
+        if let Some(capture) = capture {
+            capture.admit_namespace(0)?;
+        }
 
         // wp:inline
         let mut buf = itoa::Buffer::new();
@@ -1945,7 +2012,10 @@ fn graphic_data_uri_is_chart(element: &BytesStart<'_>) -> Result<bool> {
     for attribute in element.attributes() {
         let attribute = attribute?;
         if attribute.key.as_ref() == b"uri" {
-            return Ok(attribute.value.as_ref() == drawing_ns::C.as_bytes());
+            return Ok(oxml_core::xml::is_same_ooxml_namespace(
+                attribute.value.as_ref(),
+                drawing_ns::C,
+            ));
         }
     }
     Ok(false)
@@ -1955,7 +2025,10 @@ fn graphic_data_uri_is_picture(element: &BytesStart<'_>) -> Result<bool> {
     for attribute in element.attributes() {
         let attribute = attribute?;
         if attribute.key.as_ref() == b"uri" {
-            return Ok(attribute.value.as_ref() == drawing_ns::PIC.as_bytes());
+            return Ok(oxml_core::xml::is_same_ooxml_namespace(
+                attribute.value.as_ref(),
+                drawing_ns::PIC,
+            ));
         }
     }
     Ok(false)
@@ -1981,7 +2054,9 @@ fn chart_element_relationship_id(
 
 fn namespace_matches(namespace: &ResolveResult<'_>, expected: &str, _conventional: &[u8]) -> bool {
     match namespace {
-        ResolveResult::Bound(Namespace(uri)) => *uri == expected.as_bytes(),
+        ResolveResult::Bound(Namespace(uri)) => {
+            oxml_core::xml::is_same_ooxml_namespace(uri, expected)
+        }
         ResolveResult::Unknown(_) => false,
         ResolveResult::Unbound => false,
     }
@@ -2003,6 +2078,7 @@ fn text_box_body(
     start: &BytesStart<'_>,
     cursor: Option<&crate::document::ControlSourceCursor<'_>>,
     event_start: u64,
+    capture: Option<&crate::document::ParseCaptureWork<'_>>,
 ) -> Result<crate::document::CT_Body> {
     let mut bindings = Vec::new();
     for (prefix, namespace) in reader.resolver().bindings() {
@@ -2016,18 +2092,31 @@ fn text_box_body(
     }
     let captured = capture_ns_element(reader, start)?;
     let input = cursor.and_then(|cursor| {
-        cursor.field_input(reader, event_start..reader.buffer_position(), &captured)
+        cursor.field_input(
+            crate::document::CursorReadPosition::from_slice(reader),
+            event_start..reader.buffer_position(),
+            &captured,
+        )
     });
     let (raw, input) = if let Some(input) = input {
-        let (bytes, input) = input.close_namespaces(&captured, &bindings)?;
+        let (bytes, input) = input.close_namespaces(&captured, &bindings, capture)?;
         (bytes, Some(input))
     } else {
         (
-            crate::text::raw_with_external_bindings(&captured, &bindings)?,
+            crate::text::raw_with_external_bindings_and_map(
+                &captured, &bindings, None, None, capture,
+            )?
+            .0,
             None,
         )
     };
-    let mut controls = input.as_ref().map(|input| input.cursor(&raw)).transpose()?;
+    let controls = input.as_ref().map(|input| input.cursor(&raw)).transpose()?;
+    let mut parse_context = Some(crate::document::WordParseContext {
+        body_lexicals: None,
+        namespace_read: None,
+        cursor: controls,
+        capture,
+    });
     let mut body_reader = Reader::from_reader(raw.as_slice());
     let mut buffer = Vec::new();
     let Event::Start(root) = body_reader.read_event_into(&mut buffer)? else {
@@ -2041,7 +2130,7 @@ fn text_box_body(
         &prefixes,
         &bindings,
         b"txbxContent",
-        controls.as_mut(),
+        parse_context.as_mut(),
     )
 }
 
@@ -2352,6 +2441,10 @@ impl DrawingChildAction {
             } else {
                 Self::Walk
             }
+        } else if matches_local_name(name, b"spPr") {
+            Self::ShapeProperties
+        } else if word_text_box {
+            Self::TextBox
         } else if matches_local_name(name, b"blip") {
             Self::Blip
         } else if doc_pr {
@@ -2439,21 +2532,28 @@ impl CT_Drawing {
     }
 
     pub fn from_xml(reader: &mut Reader<&[u8]>) -> Result<Self> {
-        crate::document::admit_word_reader(
+        let admitted = crate::document::admit_word_reader(
             reader,
             &["w".to_owned()],
             b"drawing",
             Some(crate::namespace::W_NS),
         )?;
-        Self::from_xml_with_prefixes(reader, &[], &[])
+        let capture = admitted.body_capture().ok_or_else(|| {
+            crate::OxmlError::InvalidValue("Body raw namespace accounting state unavailable".into())
+        })?;
+        let drawing =
+            Self::from_xml_with_prefixes_in(reader, &[], &[], None, None, Some(&capture))?;
+        capture.finish()?;
+        Ok(drawing)
     }
 
+    #[cfg(test)]
     pub(crate) fn from_xml_with_prefixes(
         reader: &mut Reader<&[u8]>,
         prefixes: &[String],
         ancestor_prefixes: &[String],
     ) -> Result<Self> {
-        Self::from_xml_with_prefixes_in(reader, prefixes, ancestor_prefixes, None, None)
+        Self::from_xml_with_prefixes_in(reader, prefixes, ancestor_prefixes, None, None, None)
     }
 
     pub(crate) fn from_xml_with_prefixes_in(
@@ -2462,6 +2562,7 @@ impl CT_Drawing {
         ancestor_prefixes: &[String],
         cursor: Option<&crate::document::ControlSourceCursor<'_>>,
         read_output: Option<&mut DrawingSourceMaps>,
+        capture: Option<&crate::document::ParseCaptureWork<'_>>,
     ) -> Result<Self> {
         #[cfg(test)]
         FX211_DRAWING_READS.with(|reads| reads.set(reads.get() + 1));
@@ -2510,7 +2611,10 @@ impl CT_Drawing {
                         } else {
                             (capture_element(reader, e)?, None)
                         };
-                        let scoped_raw = crate::text::raw_with_external_bindings(&raw, &bindings)?;
+                        let scoped_raw = crate::text::raw_with_external_bindings_and_map(
+                            &raw, &bindings, None, None, capture,
+                        )?
+                        .0;
                         let mut re_reader = NsReader::from_reader(scoped_raw.as_slice());
                         re_reader.config_mut().trim_text(false);
                         // Skip to the <wp:inline> start
@@ -2520,12 +2624,13 @@ impl CT_Drawing {
                                 Ok(Event::Start(ref ie))
                                     if matches_local_name(ie.name().as_ref(), b"inline") =>
                                 {
-                                    let mut inl = CT_Inline::from_xml_admitted(&mut re_reader)?;
+                                    let mut inl =
+                                        CT_Inline::from_xml_admitted(&mut re_reader, capture)?;
                                     inl.doc_pr_id = non_visual_drawing_id(&scoped_raw)?;
                                     (inl.embed_id, inl.link_id) =
                                         image_relationship_ids(&scoped_raw)?;
                                     inl.chart_rel_id = chart_relationship_id(&scoped_raw)?;
-                                    let (stored, map) =
+                                    let (stored, map, _) =
                                         crate::text::raw_with_external_bindings_and_map(
                                             &raw,
                                             &lost_bindings,
@@ -2535,6 +2640,7 @@ impl CT_Drawing {
                                                     input.projection_parts().0.clone(),
                                                 )
                                             }),
+                                            capture,
                                         )?;
                                     inl.raw_xml = Some(stored);
                                     retained.inline = map;
@@ -2557,11 +2663,15 @@ impl CT_Drawing {
                             (capture_element(reader, e)?, None)
                         };
                         let (scoped_raw, scoped_input) = if let Some(input) = captured.as_ref() {
-                            let (bytes, input) = input.close_namespaces(&raw, &bindings)?;
+                            let (bytes, input) =
+                                input.close_namespaces(&raw, &bindings, capture)?;
                             (bytes, Some(input))
                         } else {
                             (
-                                crate::text::raw_with_external_bindings(&raw, &bindings)?,
+                                crate::text::raw_with_external_bindings_and_map(
+                                    &raw, &bindings, None, None, capture,
+                                )?
+                                .0,
                                 None,
                             )
                         };
@@ -2579,12 +2689,13 @@ impl CT_Drawing {
                                         scoped_input
                                             .as_ref()
                                             .map(|input| (input, scoped_raw.as_slice())),
+                                        capture,
                                     )?;
                                     anc.doc_pr_id = non_visual_drawing_id(&scoped_raw)?;
                                     (anc.embed_id, anc.link_id) =
                                         image_relationship_ids(&scoped_raw)?;
                                     anc.chart_rel_id = chart_relationship_id(&scoped_raw)?;
-                                    let (stored, map) =
+                                    let (stored, map, _) =
                                         crate::text::raw_with_external_bindings_and_map(
                                             &raw,
                                             &lost_bindings,
@@ -2596,6 +2707,7 @@ impl CT_Drawing {
                                                     )
                                                 },
                                             ),
+                                            capture,
                                         )?;
                                     anc.raw_xml = Some(stored);
                                     retained.anchor = map;
@@ -2646,6 +2758,9 @@ impl CT_Drawing {
             buf.clear();
         }
 
+        if let Some(capture) = capture {
+            capture.admit_namespace(0)?;
+        }
         if let Some(output) = read_output {
             *output = retained;
         }
@@ -2653,7 +2768,31 @@ impl CT_Drawing {
     }
 
     pub fn to_xml<W: std::io::Write>(&self, writer: &mut Writer<W>) -> Result<()> {
-        self.write_xml_role_in(writer, crate::text::XmlWriteRole::Publication, None, None)
+        self.write_xml_role_in(
+            writer,
+            crate::text::XmlWriteRole::Publication,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Serialize the actual drawing under an existing Body owner.
+    #[doc(hidden)]
+    pub fn to_xml_with_body_work(
+        &self,
+        capture: &crate::document::ParseCaptureWork<'_>,
+    ) -> Result<Vec<u8>> {
+        let mut writer = Writer::new(Vec::new());
+        self.write_xml_role_in(
+            &mut writer,
+            crate::text::XmlWriteRole::Publication,
+            None,
+            None,
+            Some(capture),
+        )?;
+        capture.check_refusal()?;
+        Ok(writer.into_inner())
     }
 
     pub(crate) fn write_xml_role_in<W: std::io::Write>(
@@ -2662,6 +2801,7 @@ impl CT_Drawing {
         role: crate::text::XmlWriteRole,
         source_context: Option<&[(&str, &str)]>,
         emission: Option<&crate::text::FieldXmlEmission>,
+        capture: Option<&crate::document::ParseCaptureWork<'_>>,
     ) -> Result<()> {
         crate::document::admit_word_model(crate::document::WordOwner::Drawing(self))?;
         let mut root = crate::text::FieldXmlStart::new("w:drawing", emission)?;
@@ -2675,10 +2815,10 @@ impl CT_Drawing {
         // Raw payloads keep their original consumer. Fresh payloads retain
         // their existing concrete local binding declarations.
         if let Some(inline) = &self.inline {
-            inline.to_xml_in(writer, emission)?;
+            inline.to_xml_in(writer, emission, capture)?;
         }
         if let Some(anchor) = &self.anchor {
-            anchor.to_xml_in(writer, emission)?;
+            anchor.to_xml_in(writer, emission, capture)?;
         }
         if let Some(emission) = emission {
             emission.write_word_end(writer, &prefix, "drawing")?;
@@ -2744,6 +2884,39 @@ fn non_visual_drawing_id(xml: &[u8]) -> Result<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fx405_drawing_vec_companion_uses_the_original_publication_writer_and_parent() {
+        let drawing = CT_Drawing::anchor(CT_Anchor::background("rId1", 120, 60));
+        let mut writer = Writer::new(Vec::new());
+        drawing.to_xml(&mut writer).unwrap();
+        let empty = crate::document::CT_Document::new();
+        let parent =
+            crate::document::ParseCaptureWork::for_document(&empty, None, None, None, &[]).unwrap();
+        let actual = drawing.to_xml_with_body_work(&parent).unwrap();
+        assert_eq!(
+            actual,
+            writer.into_inner(),
+            "ordinary typed constants and schema output stay exact"
+        );
+        parent.check_refusal().unwrap();
+        let mut pending = BytesStart::new("w:drawing");
+        assert!(
+            parent
+                .try_push_preescaped_namespace_attribute(
+                    &mut pending,
+                    "xmlns:w",
+                    crate::namespace::W_NS
+                )
+                .is_err()
+        );
+        assert_eq!(pending.attributes().count(), 0);
+        assert!(
+            drawing.to_xml_with_body_work(&parent).is_err(),
+            "borrowed output cannot renew or clear a refused parent"
+        );
+        assert!(parent.finish().is_err());
+    }
+
     #[test]
     fn drawing_container_shared_actions_preserve_anchor_and_decorative_policy() {
         for horizontal in [false, true] {
@@ -2999,6 +3172,7 @@ mod tests {
                 bottom: 0,
             }),
             raw_xml: None,
+            shape: None,
         };
 
         let drawing = CT_Drawing::inline(inline);
@@ -3321,8 +3495,8 @@ mod tests {
             r#"<wps:bodyPr><a:noAutofit/></wps:bodyPr>"#,
         );
         assert_eq!(shape.solid_fill.as_deref(), Some("ffffff"));
-        assert_eq!(shape.line_color.as_deref(), Some("000000"));
-        assert_eq!(shape.line_width, Some(Emu(720)));
+        assert_eq!(shape.stroke_color.as_deref(), Some("000000"));
+        assert_eq!(shape.stroke_width_emu, Some(720));
         assert_eq!(shape.insets, [None; 4]);
         // An outline before the fill, insets named on an empty bodyPr.
         let shape = parse(
@@ -3333,8 +3507,8 @@ mod tests {
             r#"<wps:bodyPr lIns="0" tIns="12700" rIns="91440"/>"#,
         );
         assert_eq!(shape.solid_fill.as_deref(), Some("00FF00"));
-        assert_eq!(shape.line_color.as_deref(), Some("FF0000"));
-        assert_eq!(shape.line_width, Some(Emu(12700)));
+        assert_eq!(shape.stroke_color.as_deref(), Some("FF0000"));
+        assert_eq!(shape.stroke_width_emu, Some(12700));
         assert_eq!(
             shape.insets,
             [Some(Emu(0)), Some(Emu(12700)), Some(Emu(91440)), None]
@@ -3342,7 +3516,7 @@ mod tests {
         // No outline colour: none, a style's, or one hidden by noFill.
         for ln in ["", r#"<a:ln w="9525"/>"#, r#"<a:ln><a:noFill/></a:ln>"#] {
             let shape = parse(ln, "");
-            assert_eq!(shape.line_color, None, "{ln}");
+            assert_eq!(shape.stroke_color, None, "{ln}");
         }
     }
 
