@@ -11524,9 +11524,14 @@ mod tests {
             },
             HeaderFooterBlockSemantics::default(),
         ];
-        let prepared =
-            prepare_furniture(&story, Some(&facts), &geometry, false, &FontManager::new())
-                .expect("prepared header");
+        let prepared = prepare_furniture(
+            &story,
+            Some(&facts),
+            &geometry,
+            FurnitureStory::Header,
+            &FontManager::new(),
+        )
+        .expect("prepared header");
         // Only the header text takes header room.
         assert_eq!(prepared.height, 14.0);
         let rect = prepared.placements[0].expect("placed frame");
