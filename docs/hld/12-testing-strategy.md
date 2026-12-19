@@ -103,6 +103,17 @@ The additional release exception is limited to the observed note-plus-body-text 
 
 The separate ordinary-frame release exception is limited to seven observed F273 A3 cases owned by pending S96.1 F-X288: header and footer margin/omitted/page controls with0.551202pt edge errors, and the explicit-text footer control with an off-page frame and144pt following-flow difference. The original0.5pt criterion and failed raw comparisons remain unchanged. Nominal source fonts and authored offsets remain authoritative. Issue424 remains open. This is the user's bounded release carry, not matching native qualification or a source-supported intentional parity disposition. It creates no general body-frame/drop-cap, schema or other native waiver. The row-split observation is separate. The finite ordinary-frame implementation must prove actual positive complete-group admission for all seven source shapes, authored exact-height response with unchanged nominal fonts, distinct header/footer declared-height response, actual-width own-story reservation and one rectangle through real reflow/paint/body clearance. Real-reader absent/false/unknown/true anchor-lock controls preserve the typed false/unknown collision and decline every present value. Mixed or unavailable line facts, unsupported attributes/content and nonexact/oversized/aligned/negative cases retain the old path. Same-owner spacing/frame edits compare immutable held results, warm/cold output and reparsed story models. Local source regressions and additive metadata controls remain separate from original native edge qualification. The original seven same-source0.5pt, public saved/reopen, schema, resource and deterministic integrated gates remain pending. All unaffected correctness, safety and release gates remain required.
 
+The explicit-text footer compatibility regression reconstructs an identical footer
+and changes only document compatibility. Word's following-text origin is x72 pt
+with absent settings or mode 14, and x216 pt in mode 15 for the 144 pt frame.
+The fixed-source controls exercise absent, 14, 15 and restored 14 through
+relationship-resolved settings, held and cold layouts and ordinary save/reopen.
+The same placed frame also remains available as a main-body obstacle in both
+profiles. The modern reconstructed right ink edge retains its measured
+0.787291 pt residual. Neither the reconstruction nor the compatibility
+regression substitutes for the original seven frame-edge measurements or
+changes the 0.5 pt bound.
+
 Historical native kerning/right-edge qualification distinguishes source-bound fresh checks from equivalence to the50older measurement instances. These are not50named files. The approved replacement contract below does not reconstruct their identity. Original tests, failed/absent measurements, unchanged0.5pt metric and fresh reported-case checks remain intact. No other current failure, source policy, public reproduction, A8 operation union or native/runtime/release gate is waived. Other approved carries and acceptance bounds remain separate.
 
 F-X290 is pending design and unclaimed in S96.1. It owns only the user-approved three measured legacy Word compatibility kerning/superscript cases and one measured line-number edge. The legacy cases are k1-threshold-1, k1-threshold-3 and k1-threshold-4 under the original mode12/default-compatibility profile, with maxima3.715936pt,3.715936pt and4.946208pt. The fourth case is label3bottom in native-line-style-enabled-explicit-defaults at0.511225pt against0.5pt. Preserve every failed outcome and the unchanged0.5pt metric. The single mode15direct-enabled control passes, but does not qualify all threshold/superscript variants. Historical50instance recovery remains separately owned by F-X289. No other current failure, source policy, native/runtime/release gate, provider status, completion count or review cap changes.
@@ -392,6 +403,15 @@ mutation and final pagination. Focused local regressions distinguish body,
 cell and control owners, numbering suppression from outline suppression,
 actual page-local first/last selection, generated cache poison, preserved text
 beside partial caches, stale exclusion refusal and copied SEQ isolation.
+
+Chinese numbering regressions distinguish the two zero glyphs, the switch to
+positional Counting, Thousand grouping and gaps, and literal template text
+after a blank Thousand numeral. A shared input compares positioned markers
+with heading navigation after reopen, including start overrides, nested
+restarts and legal decimal numbering. The two formats are also cross-checked
+in footnote and endnote layout with a custom mark control. The integrated
+native probes use Word 16.115.3 build 26112915 and retain exact marker glyphs
+for the supported boundaries and both locations of each note label.
 
 A multilevel STYLEREF regression compares n/r/r+t/w in the evaluator and actual
 positioned field text before update, after update and after save/reopen. Its
@@ -1016,6 +1036,20 @@ during codec writes, validation before rendering, JPEG quality sensitivity,
 and unchanged static PDF and raster output. The same exact locked golden runs
 in the Ubuntu workspace job and the Ubuntu presentation-fidelity job. Both use
 deterministic bundled fonts and require identical reviewed constants.
+
+F-X269 checks the PowerPoint Gaussian falloff, expanded wipe paint and
+held-entrance lifetime as separate cases. Static comparisons use the same
+plain, zero, intermediate, transformed and overlapping sources in a native
+printing PDF and the deterministic raster output. The axis-aligned wipe
+cases sample the exact independently decoded native movie frames in both
+directions. A beyond-blur offset distinguishes the union support from
+shadow-only or foreground-only projection. The held and removed pair has
+the same source clock, and a separate explicit hide tests scope and
+precedence. Simultaneous uniform rotation, scale and motion use three
+offset controls and a plain rectangle to distinguish the combined paint
+center from the centers of the foreground and shadow. Keep the 1 pt
+geometry and 0.99 SSIM limits in the exact-time comparison. Measured native provenance and scoped source regressions are
+recorded separately from final integrated acceptance.
 
 The ordered-body integration gate opens an in-code package through the public
 Word facade and compares the exact direct sequence of paragraphs, a table, a
@@ -2874,8 +2908,8 @@ digest over origins alone would pass with every rotation removed. Recording the
 six transform coefficients is what makes this gate prove the subject it exists
 for.
 
-The recorded digest is
-`02995cf452d8add0ceb9c147d65773d55bc9f8b065b7a92b0e42073fdd770f7f`.
+The grid page digest after the signed character pitch correction is
+`c7df3d5c45f89a4b4c86a1e218a899cbf07599b173bc6a10972e6d457efa4904`. The gridded 11 pt Japanese glyphs advance 11 plus 120/4096 pt.
 
 The same test lays out both sibling pages again and asserts
 `76a56930a97629b22c773a4e373ac7b86a00561bf1d90a0ad64b4e1a1e0cea6f` and
@@ -2895,6 +2929,13 @@ Adjacent regressions prove that a `default` grid produces geometry identical to
 no grid at all, that adding a rotated neighbour does not move a horizontal
 cell, and that a rotated cell's text is still extracted, rendered to SVG and
 saved in logical order.
+
+The signed character pitch regression compares actual horizontal glyph origins
+and complete text at `-842`, zero and `4096`. The eligible origins differ
+from the zero case by the signed 1/4096 pt amount at each advance. Lines-only
+and missing character pitch stay neutral. A run opt-out removes the
+horizontal addition. A direct paragraph opt-out retains it, matching the
+measured Word control. The same source preserves its raw grid on reopen.
 
 ## The deck corpus
 
@@ -4247,6 +4288,32 @@ required, and no binary fixture enters the repository.
   each `TH` to its paragraph child, checks parent-tree ownership on every page,
   and requires one MCR for every emitted semantic MCID. Source-compatibility
   tests construct the unchanged image and group variants directly.
+- Fillable Word PDF tests cover the Native, installed Python and CLI export
+  paths, caller-font handling, omission byte equality and refusal before output
+  replacement. A tagged empty inline widget uses the logical caret boundary.
+  An unsigned signature widget requires a normal appearance and Acrobat
+  Reader's signing offer in the final native qualification.
+- AcroForm local tests follow fields, page widget references and their back
+  references. They check physical rectangles, flags, split refusal, separate
+  checkbox appearances, absent and empty choice values, and filtered page
+  paint next to an editable field. The embedded font bytes, CID map and
+  Unicode mapping establish coverage for a glyph absent from the rendered page.
+  Tagged form controls check the annotation parent-tree keys and alternative
+  names for absent and blank tooltips. A grouped and ungrouped marked
+  paragraph proves the Form lies between its retained leading and trailing
+  marked-content references without splitting the graphics group. An empty
+  inline widget resolves its explicit before or after anchor within the same
+  paragraph before the paint traversal changes. List controls check ordered
+  list-body marks for a direct Form and for a Form under a paragraph child,
+  with matching stream tags and parent-tree references. A sibling list item
+  without a Form retains its direct marks. The enclosing list mark case
+  also checks that a nested paragraph separates the outer paint into
+  sibling MCIDs, including when the widget owns the paragraph's entire
+  paint. A separate artifact retains its BMC marker. The finite
+  endpoint controls prove that an overflowing appearance width or height
+  refuses before output. The integrated
+  gate adds pypdf inspection, veraPDF 1.30.2 PDF/A-2b, PDF/A-3b and PDF/UA-1
+  validation, and Acrobat Reader and Preview editing, saving and reopening.
 - The external accessibility oracle is veraPDF 1.30.2 with profile `ua1`. Its
   source installer and signature are pinned outside the repository. The
   ignored differential test requires that exact version and a conforming
@@ -5295,6 +5362,37 @@ Final bounded Word open/save/reopen and SDK full-error receipts bind the exact
 moved nested-thread and imported representative bytes, including actual
 Word-saved packages. Their execution and custody stay explicit in delivery
 records, with no inferred native result from a self round-trip.
+
+F-X425 qualifies three cases from Issue 446. The reporter's two-comment case
+moves the root and reply to `bearing positions` and removes the old paragraph.
+The other cases contain a nested grandchild with siblings and an imported
+full-range reply. In the rdocx-emitted documents, verify comment IDs, parent
+edges, metadata, anchors and physical range/reference markers against the
+expected result before sending the packages to Word.
+
+Open, save and reopen each moved document and a separate untouched control in
+the same Word build. Match the uniquely identified fixture comments by author
+and complete comment text. Record numeric ID changes separately and verify
+that every physical range start, range end and reference still resolves to the
+matched comment at its expected endpoint. Compare each copy to its own
+pre-save anchors and compare exact parent-edge and marker changes between the
+moved and untouched copies. The reporter's root and reply must retain both
+anchors and their parent edge. Record lexical metadata changes, including
+absent versus explicitly empty initials. Preserve the inputs and actual
+outputs by SHA-256 with the Word build and full Open XML SDK 3.0.1 Office 2019
+and Office 2021 validation receipts.
+
+The retained S96.2 Word 16.115.3 build 26112915 observations recorded the
+grandchild's parent change from A to R and the imported reply's change from Ada
+to no parent in both moved and untouched saves. Each copy retained its own
+anchors. Word wrote empty initials where the reporter and nested inputs had
+omitted them. In the imported case Word swapped numeric comment IDs in the
+untouched save while leaving the moved IDs as they were. The historical
+reporter packet includes the moved and saved result. The separate untouched
+reporter check is still due. Final acceptance requires applicable S97 evidence
+and an explicit disposition for the two exact parent-edge changes. A
+move-specific loss of anchors, graph edges or endpoint mappings fails the
+gate.
 
 
 ### Ordinary Word literal work
@@ -6365,6 +6463,24 @@ archives, scoped checks and unchanged deterministic hashes complete the gate.
 Markdown timing qualification binds the exact fixture and route rosters, ordinary release artifacts, actual public calls, independent preflight checks and the monitored serial session. A reviewed replacement workload preserves the specified public boundaries and reports its new corpus and results with separate provenance. SDK runs distinguish the first export from subsequent exports of the same model. CLI runs include process start, open, export and publication. Report actual raw values and size growth, and keep different output work and semantic acceptance separate from the elapsed values.
 
 ## Typed content-control native Word qualification
+
+F-X242 layout regressions observe the positioned form model for modern and
+legacy controls. Distinct controls with equal tags and a colliding authored
+suffix exercise name allocation. A flagged placeholder and the same
+unflagged literal distinguish displayed paint from the current value.
+Page-two controls, repeated section headers and repeated table headings in
+two columns distinguish physical placement and occurrence identity. A block
+that crosses a page keeps two fragments on one occurrence. A true empty control uses the existing caret without adding a
+paint leaf. A row control and a cell control retain their own text and
+bounds, excluding adjacent cells. Value ownership resolves against final
+zero-based paint leaves with static same-text neighbors and transformed
+groups. An editable combo retains free text outside its list. Editing a
+placeholder into real data with identical visible text retains the old
+immutable value and updates warm, fresh and reopened layouts. Cache
+accounting distinguishes a larger retained choice label without any change
+to geometry and counts a shared owner once within each carrier. These
+regressions do not establish the downstream PDF writer,
+viewer editing or standards conformance.
 
 Word CJK line-metric controls classify synthetic raw font tables by actual OS/2 codepage coverage, not caller names or text script. Each supported bit and adjacent non-CJK bits, sizes, Windows and typographic alternatives, nonzero hhea gap, invalid hhea and old, missing or truncated OS/2 tables discriminate the policy. Shared font metrics and bundled-font coverage remain unchanged. Plain and rich CJK lines, inline objects, blank and break carriers, single, proportional, at-least and Exact modes test the existing Word restoration owner. Initial and float-induced reflow use the same face policy. Synthetic arithmetic does not qualify native compatibility. Independent Word PDFs with exact vendor-face glyph identity distinguish gap-free hhea from Windows and gap-inclusive metrics, and distinguish symmetric leading from proportional ascent/descent scaling. Native dense-form A7 still requires its eight source/state comparisons at the approved threshold. The fixed face classification is included in final source and memory applicability without an edit-history allocation.
 
