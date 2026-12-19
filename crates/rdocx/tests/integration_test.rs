@@ -23934,7 +23934,7 @@ mod f266c_character_grid_and_vertical_text {
     /// and the six coefficients of the transform that maps the run into page
     /// space, which is what makes a lost or altered rotation fail here.
     const GRID_AND_VERTICAL_GEOMETRY_DIGEST: &str =
-        "78fd2eba71ed9977fab5eeb0c42fc97527238913025b3fe8be39170ce81925be";
+        "c7df3d5c45f89a4b4c86a1e218a899cbf07599b173bc6a10972e6d457efa4904";
 
     /// One coordinate, with the sign of zero normalised, as F-266a documents.
     fn number(value: f64) -> String {
@@ -49624,6 +49624,95 @@ fn checked_body_insertions_refuse_unsavable_namespace_owners_atomically() {
     assert!(panicked.is_err(), "legacy insert still panics past the end");
 }
 
+#[cfg(feature = "render")]
+#[test]
+fn fx423_persisted_footer_compatibility_changes_flow_without_rewriting_story() {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const URI: &str = "http://schemas.microsoft.com/office/word";
+    const FOOTER: &str = "/word/footerNative.xml";
+    let run = |text| {
+        format!(
+            r#"<w:r><w:rPr><w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans"/><w:sz w:val="22"/></w:rPr><w:t>{text}</w:t></w:r>"#
+        )
+    };
+    let spacing = r#"<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/>"#;
+    let main = format!(
+        r#"<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body><w:p><w:pPr>{spacing}</w:pPr>{}</w:p><w:sectPr><w:footerReference w:type="default" r:id="nativeFooter"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>"#,
+        run("BODY_MARK")
+    );
+    let footer = format!(
+        r#"<w:ftr xmlns:w="{W}"><w:p><w:pPr><w:framePr w:w="2880" w:h="400" w:hRule="exact" w:x="0" w:y="2000" w:hAnchor="text" w:vAnchor="text"/>{spacing}</w:pPr>{}</w:p><w:p><w:pPr>{spacing}</w:pPr>{}</w:p></w:ftr>"#,
+        run("FOOTER_FRAME"),
+        run("FLOW_TARGET")
+    );
+    let mut package = OpcPackage::with_main_part(
+        "/word/document.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    );
+    package.set_part("/word/document.xml", main.into_bytes());
+    package.set_part(FOOTER, footer.as_bytes().to_vec());
+    package.content_types.add_override(
+        FOOTER,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml",
+    );
+    package
+        .get_or_create_part_rels("/word/document.xml")
+        .add_with_id("nativeFooter", rel_types::FOOTER, "footerNative.xml");
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    package.write_to(&mut bytes).unwrap();
+    let mut document = Document::from_bytes(&bytes.into_inner()).unwrap();
+    assert!(document.compatibility_settings().is_empty());
+
+    let points = |layout: &rdocx_layout::WordLayoutResult| {
+        assert_eq!(layout.layout.pages.len(), 1);
+        let mut points = BTreeMap::new();
+        oxml_layout::walk(
+            &layout.layout.pages[0].elements,
+            &mut |element, transform| {
+                let (text, origin) = match element {
+                    oxml_layout::PositionedElement::Text(run) => (run.text.as_str(), run.origin),
+                    oxml_layout::PositionedElement::MultilingualText(run) => {
+                        (run.logical_text.as_str(), run.origin)
+                    }
+                    _ => return,
+                };
+                if matches!(text, "BODY_MARK" | "FOOTER_FRAME" | "FLOW_TARGET") {
+                    assert!(
+                        points
+                            .insert(text.to_owned(), transform.apply(origin))
+                            .is_none()
+                    );
+                }
+            },
+        );
+        assert_eq!(points.len(), 3);
+        points
+    };
+
+    let initial = document.layout_deterministic().unwrap();
+    let original = points(&initial);
+    assert!((0.0..792.0).contains(&original["FOOTER_FRAME"].y));
+    let mut flow_x = vec![original["FLOW_TARGET"].x];
+    for mode in ["14", "15", "14"] {
+        document
+            .set_compatibility_setting("compatibilityMode", URI, mode)
+            .unwrap();
+        let output = document.layout_deterministic().unwrap();
+        let current = points(&output);
+        let bytes = document.to_bytes().unwrap();
+        let saved = OpcPackage::from_reader(std::io::Cursor::new(&bytes)).unwrap();
+        assert_eq!(saved.get_part(FOOTER).unwrap(), footer.as_bytes());
+        let reopened = Document::from_bytes(&bytes).unwrap();
+        assert_eq!(points(&reopened.layout_deterministic().unwrap()), current);
+        assert_eq!(current["BODY_MARK"], original["BODY_MARK"]);
+        assert_eq!(current["FOOTER_FRAME"], original["FOOTER_FRAME"]);
+        assert_eq!(points(&initial), original);
+        flow_x.push(current["FLOW_TARGET"].x);
+    }
+    assert_eq!(flow_x, [72.0, 72.0, 216.0, 72.0], "absent, 14, 15, 14");
+}
+
 #[test]
 fn issue424_note_authoring_marker_source_survives_save_reopen_and_imported_absence() {
     let mut document = Document::new();
@@ -62163,4 +62252,144 @@ fn fx339_earlier_original_note_refusal_v1() {
 #[test]
 fn fx339_earlier_original_note_refusal_formatter() {
     fx339_earlier_original_note_refusal("formatter");
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn fillable_pdf_signature_marker_is_exact() {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let make_document = |body: &str, header: Option<&str>| {
+        let bytes = Document::new().to_bytes().unwrap();
+        let mut package = OpcPackage::from_reader(std::io::Cursor::new(bytes)).unwrap();
+        let mut section = String::new();
+        if let Some(header) = header {
+            section.push_str(r#"<w:headerReference w:type="default" r:id="rSignatureHeader"/>"#);
+            package
+                .get_or_create_part_rels("/word/document.xml")
+                .add_with_id(
+                    "rSignatureHeader",
+                    rel_types::HEADER,
+                    "signature-header.xml",
+                );
+            package.set_part(
+                "/word/signature-header.xml",
+                format!(r#"<w:hdr xmlns:w="{W}"><w:p>{header}</w:p></w:hdr>"#).into_bytes(),
+            );
+            package.content_types.add_override(
+                "/word/signature-header.xml",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
+            );
+        }
+        package.set_part(
+            "/word/document.xml",
+            format!(r#"<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr>{section}</w:sectPr></w:body></w:document>"#).into_bytes(),
+        );
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        package.write_to(&mut bytes).unwrap();
+        Document::from_bytes(&bytes.into_inner()).unwrap()
+    };
+    let text = |label| format!("<w:r><w:t>{label}</w:t></w:r>");
+    let control = |tag, kind, value: &str| {
+        format!(
+            r#"<w:sdt><w:sdtPr><w:tag w:val="{tag}"/><w:{kind}/></w:sdtPr><w:sdtContent>{value}</w:sdtContent></w:sdt>"#,
+        )
+    };
+    let document = make_document(
+        &format!(
+            "<w:p>{}{}{}</w:p><w:p>{}{}{}</w:p>",
+            text("BEFORE"),
+            control("rdocx:signature:review", "text", ""),
+            text("AFTER"),
+            control("review", "text", &text("Ordinary value")),
+            control("review~2", "text", &text("Reserved name")),
+            control("Rdocx:signature:case", "text", ""),
+        ),
+        None,
+    );
+    let options = rdocx::RenderOptions::default();
+    let ordinary = document.to_pdf_with_options(options).unwrap();
+    let old = String::from_utf8_lossy(&ordinary);
+    assert!(!old.contains("/AcroForm"));
+    let layout = document.layout_deterministic().unwrap();
+    let marker = &layout.form_fields()[0].occurrences[0][0];
+    let mut leaf = 0;
+    let mut after_leaf = None;
+    oxml_layout::walk(
+        &layout.layout.pages[marker.page_index].elements,
+        &mut |element, _| {
+            match element {
+                oxml_layout::PositionedElement::Text(run) if run.text == "AFTER" => {
+                    after_leaf = Some(leaf);
+                }
+                oxml_layout::PositionedElement::MultilingualText(run)
+                    if run.logical_text == "AFTER" =>
+                {
+                    after_leaf = Some(leaf);
+                }
+                _ => {}
+            }
+            leaf += 1;
+        },
+    );
+    assert!(marker.value_leaf_indices.is_empty());
+    assert_eq!(
+        marker.reading_order_anchor,
+        Some((after_leaf.unwrap(), false))
+    );
+
+    let pdf = document.to_fillable_pdf(options).unwrap();
+    assert_eq!(
+        document
+            .to_fillable_pdf_with_fonts(&[], options, None)
+            .unwrap(),
+        pdf
+    );
+    let pdf = String::from_utf8_lossy(&pdf);
+    assert_eq!(pdf.matches("/FT /Sig").count(), 1);
+    assert_eq!(pdf.matches("/FT /Tx").count(), 3);
+    let signature = pdf
+        .split("endobj")
+        .find(|object| object.contains("/FT /Sig"))
+        .unwrap();
+    assert!(signature.contains("/T (review~3)"), "{signature}");
+    assert!(!signature.contains("/V "), "{signature}");
+    assert!(pdf.contains("/AP <<"));
+    assert!(pdf.contains("/Tabs /S"));
+    assert!(pdf.contains("/T (Rdocx:signature:case)"));
+
+    for (tag, kind, value) in [
+        ("rdocx:signature:blank", "text", text("Nonempty")),
+        ("rdocx:signature:  ", "text", String::new()),
+        ("rdocx:signature:picture", "picture", String::new()),
+    ] {
+        let malformed = make_document(&format!("<w:p>{}</w:p>", control(tag, kind, &value)), None);
+        let error = malformed.to_fillable_pdf(options).unwrap_err();
+        assert!(error.to_string().contains(tag), "{error}");
+        assert!(malformed.to_pdf_with_options(options).is_ok());
+    }
+    let bad_header = control("rdocx:signature:header-picture", "picture", "");
+    let header = make_document("<w:p/>", Some(&bad_header));
+    assert!(
+        header
+            .to_fillable_pdf(options)
+            .unwrap_err()
+            .to_string()
+            .contains("rdocx:signature:header-picture")
+    );
+
+    let split = make_document(
+        r#"<w:p><w:r><w:t>page one</w:t></w:r></w:p>
+        <w:sdt><w:sdtPr><w:tag w:val="split"/><w:richText/></w:sdtPr>
+          <w:sdtContent><w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>page two</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>page three</w:t></w:r></w:p></w:sdtContent>
+        </w:sdt>"#,
+        None,
+    );
+    let error = split.to_fillable_pdf(options).unwrap_err().to_string();
+    assert!(
+        error.contains("split") && error.contains("[2, 3]"),
+        "{error}"
+    );
+    assert!(split.to_pdf_with_options(options).is_ok());
 }

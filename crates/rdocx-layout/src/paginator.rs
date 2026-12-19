@@ -376,6 +376,7 @@ impl HeaderFooterBlockSemantics {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HeaderFooterSemantics {
+    pub skip_exact_footer_own_wrap: bool,
     // Each private entry carries direction and the priced interior frame gap.
     pub header_directions: Vec<HeaderFooterBlockSemantics>,
     pub footer_directions: Vec<HeaderFooterBlockSemantics>,
@@ -464,13 +465,19 @@ impl PreparedFurniture {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FurnitureStory {
+    Header,
+    Footer { skip_exact_own_wrap: bool },
+}
+
 fn locate_furniture(
     blocks: Vec<ParagraphBlock>,
     before_lines: Vec<Vec<f64>>,
     paints: Option<Vec<Option<Arc<WordParagraphPaint>>>>,
     facts: Option<&[HeaderFooterBlockSemantics]>,
     geometry: &PageGeometry,
-    footer: bool,
+    story: FurnitureStory,
     origin: f64,
 ) -> PreparedFurniture {
     let paints = paints.unwrap_or_else(|| {
@@ -515,7 +522,7 @@ fn locate_furniture(
                 let qualified =
                     ordinary_exact_frame(properties, &blocks[index..end], frame_facts, geometry);
                 if qualified
-                    && footer
+                    && matches!(story, FurnitureStory::Footer { .. })
                     && properties.v_anchor.as_deref() == Some("text")
                     && properties.y.is_some_and(|value| value.0 > 0)
                     && [rect.x, rect.y, rect.width, rect.height]
@@ -541,7 +548,15 @@ fn locate_furniture(
                     dist_right: properties.h_space.map_or(0.0, |value| value.to_pt()),
                 };
                 body_frame_wraps.push(placed);
-                if qualified && footer && properties.v_anchor.as_deref() == Some("text") {
+                if qualified
+                    && matches!(
+                        story,
+                        FurnitureStory::Footer {
+                            skip_exact_own_wrap: false
+                        }
+                    )
+                    && properties.v_anchor.as_deref() == Some("text")
+                {
                     wraps.push(placed);
                 }
                 continue;
@@ -636,9 +651,10 @@ fn prepare_furniture(
     original: &[ParagraphBlock],
     facts: Option<&[HeaderFooterBlockSemantics]>,
     geometry: &PageGeometry,
-    footer: bool,
+    story: FurnitureStory,
     fm: &FontManager,
 ) -> Result<PreparedFurniture, String> {
+    let footer = matches!(story, FurnitureStory::Footer { .. });
     let origin = if footer {
         geometry.page_height - geometry.footer_distance - story_flow_height(original, facts)
     } else {
@@ -650,7 +666,7 @@ fn prepare_furniture(
         None,
         facts,
         geometry,
-        footer,
+        story,
         origin,
     );
     // The legacy public interface carries no private source placement metadata.
@@ -672,7 +688,7 @@ fn prepare_furniture(
             Some(previous.paints.clone()),
             facts,
             geometry,
-            footer,
+            story,
             origin,
         )
         .wraps;
@@ -720,7 +736,7 @@ fn prepare_furniture(
             Some(paints),
             facts,
             geometry,
-            footer,
+            story,
             origin,
         );
         let state = current.state();
@@ -1998,13 +2014,14 @@ fn paint_flowed_table_row(
     body_index: Option<usize>,
     draw_top_border: bool,
     draw_bottom_border: bool,
-) {
+    repeat_scope: Option<u64>,
+) -> bool {
     let table_x = pager.geometry.margin_left + table.table_indent;
     let row_y = pager.geometry.margin_top + pager.cursor_y;
     if let Some(body_index) = body_index {
         pager.record_body_fragment(body_index, table_x, row_y, table.table_width, row.height);
     }
-    pager.accept_layers(render_table_row(
+    let mut painted = render_table_row(
         row,
         semantics,
         &table.col_widths,
@@ -2018,7 +2035,13 @@ fn paint_flowed_table_row(
         pager.media,
         draw_top_border,
         draw_bottom_border,
-    ));
+    );
+    let scoped_forms = repeat_scope.is_some_and(|scope| {
+        painted
+            .as_mut()
+            .is_ok_and(|layers| layers.scope_repeated_forms(scope))
+    });
+    pager.accept_layers(painted);
     pager.record_table_row_comment_anchors(
         row,
         &table.col_widths,
@@ -2029,6 +2052,7 @@ fn paint_flowed_table_row(
     pager.cursor_y += row.height;
     pager.previous_space_after = 0.0;
     pager.mark_content();
+    scoped_forms
 }
 
 fn repeat_table_headers(
@@ -2037,6 +2061,8 @@ fn repeat_table_headers(
     before_row: usize,
     body_index: Option<usize>,
 ) {
+    // One replay can paint several heading rows of the same control.
+    let form_scope = pager.next_repetition_scope;
     for &header_index in &table.header_row_indices {
         if header_index < before_row {
             let row = &table.rows[header_index];
@@ -2055,7 +2081,17 @@ fn repeat_table_headers(
                     return;
                 }
             };
-            if scoped.is_some() {
+            let scoped_forms = paint_flowed_table_row(
+                pager,
+                table,
+                row,
+                scoped.as_ref().or(semantics),
+                body_index,
+                true,
+                true,
+                Some(form_scope),
+            );
+            if scoped.is_some() || scoped_forms {
                 let Some(next) = pager.next_repetition_scope.checked_add(1) else {
                     pager
                         .pending_furniture_failure
@@ -2064,15 +2100,6 @@ fn repeat_table_headers(
                 };
                 pager.next_repetition_scope = next;
             }
-            paint_flowed_table_row(
-                pager,
-                table,
-                row,
-                scoped.as_ref().or(semantics),
-                body_index,
-                true,
-                true,
-            );
         }
     }
 }
@@ -2444,6 +2471,7 @@ impl<'a> Pager<'a> {
                             body_index,
                             first_fragment,
                             false,
+                            None,
                         );
                         pending = rest;
                         pending_semantics = rest_semantics;
@@ -2509,6 +2537,7 @@ impl<'a> Pager<'a> {
                         body_index,
                         first_fragment,
                         true,
+                        None,
                     );
                     break;
                 }
@@ -2638,7 +2667,16 @@ impl<'a> Pager<'a> {
                         facts.header(variant)
                     }
                 });
-                match prepare_furniture(blocks, facts, &self.furniture_geometry, footer, fm) {
+                let story = if footer {
+                    FurnitureStory::Footer {
+                        skip_exact_own_wrap: self
+                            .header_footer_semantics
+                            .is_some_and(|facts| facts.skip_exact_footer_own_wrap),
+                    }
+                } else {
+                    FurnitureStory::Header
+                };
+                match prepare_furniture(blocks, facts, &self.furniture_geometry, story, fm) {
                     Ok(prepared) => {
                         self.page_wraps
                             .extend_from_slice(&prepared.body_frame_wraps);
@@ -7043,6 +7081,9 @@ fn render_paragraph_lines(
         };
         y += top;
         let mut text_provenance = Vec::new();
+        let mut form_ranges = Vec::new();
+        let project_forms = word_paint
+            .is_some_and(|paint| !paint.inline_forms.is_empty() || !paint.block_forms.is_empty());
         let mut tab_provenance = Vec::new();
         let conditional_hyphens = para
             .reflow
@@ -7122,6 +7163,9 @@ fn render_paragraph_lines(
                             matches!(elements[*position], PositionedElement::MultilingualText(_))
                         })
                         .expect("rich text rendering emits its positioned text");
+                    if project_forms {
+                        form_ranges.push((element_position, first..elements.len()));
+                    }
                     text_provenance.push(ReflowTextProvenance {
                         element_position,
                         visual_item,
@@ -7148,6 +7192,7 @@ fn render_paragraph_lines(
                     let segment_extra = segment_spaces as f64 * justify_extra;
                     let effective_width = seg.width + segment_extra;
 
+                    let first_value_paint = elements.len();
                     // Render highlight background
                     if let Some(hl_color) = seg.highlight.filter(|_| !hanging) {
                         elements.push(PositionedElement::FilledRect {
@@ -7320,6 +7365,16 @@ fn render_paragraph_lines(
                             color: seg.color,
                             dash_pattern: None,
                         });
+                    }
+
+                    if project_forms {
+                        form_ranges.push((
+                            text_provenance
+                                .last()
+                                .expect("emitted text")
+                                .element_position,
+                            first_value_paint..elements.len(),
+                        ));
                     }
 
                     // Render hyperlink annotation
@@ -7534,6 +7589,143 @@ fn render_paragraph_lines(
                 }
                 _ => x += item.width(),
             }
+        }
+
+        if let Some(paint) = word_paint
+            .filter(|paint| !paint.inline_forms.is_empty() || !paint.block_forms.is_empty())
+        {
+            for provenance in &text_provenance {
+                let leaf = &elements[provenance.element_position];
+                let (source, field_source, origin, advance, size, rtl) = match leaf {
+                    PositionedElement::Text(run) => (
+                        run.source,
+                        run.field_source,
+                        run.origin,
+                        run.advances.iter().sum::<f64>(),
+                        run.font_size,
+                        false,
+                    ),
+                    PositionedElement::MultilingualText(run) => (
+                        run.source,
+                        run.field_source,
+                        run.origin,
+                        run.x_advances.iter().sum::<f64>(),
+                        run.font_size,
+                        run.direction == oxml_layout::TextDirection::RightToLeft,
+                    ),
+                    _ => continue,
+                };
+                let top = geometry.margin_top + y - origin.y;
+                let left = geometry.margin_left + line.indent_left;
+                let right = left + line.available_width;
+                let caret_geometry = |offset: f64| {
+                    let x = origin.x + offset;
+                    let width = size.min((right - x).max(0.0));
+                    (x >= left && width > 0.0).then_some((offset, width))
+                };
+                let owner = paint
+                    .inline_forms
+                    .iter()
+                    .find(|owner| {
+                        owner
+                            .legacy_source
+                            .is_some_and(|legacy| Some(legacy) == field_source)
+                    })
+                    .or_else(|| {
+                        let LineItem::MultilingualText(segment) =
+                            &line.items[provenance.visual_item]
+                        else {
+                            return None;
+                        };
+                        paint
+                            .logical_forms
+                            .binary_search_by_key(&segment.logical_index(), |(index, _)| *index)
+                            .ok()
+                            .map(|index| &paint.logical_forms[index].1)
+                    })
+                    .or_else(|| {
+                        paint.inline_forms.iter().find(|owner| {
+                            source.is_some_and(|source| {
+                                owner.node == source.node
+                                    && owner.spans.iter().any(|span| {
+                                        span.start <= source.char_start
+                                            && source.char_end <= span.end
+                                    })
+                            })
+                        })
+                    })
+                    .or_else(|| {
+                        let node = source
+                            .map(|span| span.node)
+                            .or(field_source.map(|field| field.node))?;
+                        paint
+                            .block_forms
+                            .iter()
+                            .find_map(|(owner, form)| (*owner == node).then_some(form))
+                    });
+                if let Some(owner) = owner {
+                    let caret = (advance == 0.0).then(|| caret_geometry(0.0)).flatten().map(
+                        |(offset, width)| {
+                            (
+                                offset,
+                                width,
+                                owner.caret.is_some_and(|(_, before)| !before),
+                            )
+                        },
+                    );
+                    if advance != 0.0 || caret.is_some() {
+                        policies.attach_form_line(
+                            provenance.element_position,
+                            top,
+                            line.height,
+                            Arc::clone(owner),
+                            caret,
+                        )?;
+                    }
+                }
+                if let Some(owner) = owner
+                    && let Ok(index) = form_ranges
+                        .binary_search_by_key(&provenance.element_position, |(position, _)| {
+                            *position
+                        })
+                {
+                    for position in form_ranges[index].1.clone() {
+                        if matches!(
+                            elements[position],
+                            PositionedElement::FilledRect { .. } | PositionedElement::Line { .. }
+                        ) {
+                            policies.attach_form_decoration(position, Arc::clone(owner))?;
+                        }
+                    }
+                }
+                if let Some(source) = source {
+                    for owner in &paint.inline_forms {
+                        if let Some((at, before)) = owner.caret
+                            && owner.node == source.node
+                            && at
+                                == if before {
+                                    source.char_start
+                                } else {
+                                    source.char_end
+                                }
+                        {
+                            let offset = if before == rtl { advance } else { 0.0 };
+                            if let Some(caret) = caret_geometry(offset) {
+                                policies.attach_form_line(
+                                    provenance.element_position,
+                                    top,
+                                    line.height,
+                                    Arc::clone(owner),
+                                    Some((caret.0, caret.1, !before)),
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if project_forms {
+            policies.sort_form_lines();
         }
 
         let text_positions = text_provenance
@@ -9712,6 +9904,16 @@ mod tests {
     use crate::block::{ParagraphBlock, ParagraphSemantics};
     use oxml_layout::{LayoutLine, Underline};
 
+    fn test_furniture_story(footer: bool) -> FurnitureStory {
+        if footer {
+            FurnitureStory::Footer {
+                skip_exact_own_wrap: false,
+            }
+        } else {
+            FurnitureStory::Header
+        }
+    }
+
     fn empty_media() -> MediaRegistry {
         MediaRegistry::new(&HashMap::new())
     }
@@ -9899,6 +10101,58 @@ mod tests {
             keep_next_chain_height(&first, 0, &blocks, &pager, &fm),
             first.content_height() + expected.content_height()
         );
+    }
+
+    #[test]
+    fn fx423_legacy_footer_keeps_its_frame_as_a_body_obstacle() {
+        let mut frame = make_para(1, 12.0);
+        frame.lines[0]
+            .items
+            .push(LineItem::Text(directional_test_segment(
+                "frame",
+                TextDirection::Auto,
+                None,
+                None,
+            )));
+        let facts = [HeaderFooterBlockSemantics {
+            frame_exact_line_height: Some(12.0),
+            placement: HeaderFooterPlacement::Frame {
+                properties: Box::new(rdocx_oxml::CT_FramePr {
+                    w: Some(rdocx_oxml::Twips(2880)),
+                    h: Some(rdocx_oxml::Twips(400)),
+                    x: Some(rdocx_oxml::Twips(0)),
+                    y: Some(rdocx_oxml::Twips(2000)),
+                    h_rule: Some("exact".into()),
+                    v_anchor: Some("text".into()),
+                    ..Default::default()
+                }),
+                paragraphs: 1,
+            },
+            ..Default::default()
+        }];
+        let geometry = PageGeometry::default();
+        let fm = FontManager::new_deterministic().unwrap();
+        for skip_exact_own_wrap in [false, true] {
+            let prepared = prepare_furniture(
+                std::slice::from_ref(&frame),
+                Some(&facts),
+                &geometry,
+                FurnitureStory::Footer {
+                    skip_exact_own_wrap,
+                },
+                &fm,
+            )
+            .unwrap();
+            let [body_obstacle] = prepared.body_frame_wraps.as_slice() else {
+                panic!("the footer supplies exactly one body obstacle");
+            };
+            assert_eq!(body_obstacle.wrap, WrapType::Square);
+            assert_eq!(Some(body_obstacle.rect), prepared.placements[0]);
+            assert_eq!(body_obstacle.rect.height, 20.0);
+            assert_eq!(body_obstacle.rect.width, 144.0);
+            assert_eq!(body_obstacle.rect.y + 20.0, geometry.page_height);
+            assert_eq!(prepared.wraps.len(), usize::from(!skip_exact_own_wrap));
+        }
     }
 
     #[test]
@@ -13796,8 +14050,14 @@ mod tests {
             };
             let (original, facts) = issue424_drawing_obstacles(original, facts);
             let before = format!("{original:?}");
-            let prepared =
-                prepare_furniture(&original, Some(&facts), &geometry, footer, &fm).unwrap();
+            let prepared = prepare_furniture(
+                &original,
+                Some(&facts),
+                &geometry,
+                test_furniture_story(footer),
+                &fm,
+            )
+            .unwrap();
             let obstacle = prepared.wraps[1].rect;
             let mut elements = Vec::new();
             let mut behind = Vec::new();
@@ -13960,8 +14220,14 @@ mod tests {
                 };
                 let (original, facts) = issue424_drawing_obstacles(original, facts);
                 let before = format!("{original:?}");
-                let prepared =
-                    prepare_furniture(&original, Some(&facts), &geometry, footer, &fm).unwrap();
+                let prepared = prepare_furniture(
+                    &original,
+                    Some(&facts),
+                    &geometry,
+                    test_furniture_story(footer),
+                    &fm,
+                )
+                .unwrap();
                 let mut elements = Vec::new();
                 let mut behind = Vec::new();
                 let mut front = Vec::new();
@@ -14118,8 +14384,14 @@ mod tests {
                 };
                 let (source, facts) = issue424_drawing_obstacles(source, facts);
                 let before = format!("{source:?}");
-                let prepared =
-                    prepare_furniture(&source, Some(&facts), &geometry, footer, &fm).unwrap();
+                let prepared = prepare_furniture(
+                    &source,
+                    Some(&facts),
+                    &geometry,
+                    test_furniture_story(footer),
+                    &fm,
+                )
+                .unwrap();
                 let obstacle = prepared.wraps[1].rect;
                 let mut y = prepared.starts[2] + prepared.blocks[2].content_offset_top;
                 let mut reached = false;
