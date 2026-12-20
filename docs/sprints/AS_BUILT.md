@@ -24560,3 +24560,150 @@ The locked local workspace run passed 9,823 tests across 57 suites, with 92 igno
 All required ordinary CI jobs passed in [attempt 4](https://github.com/tensorbee/rdocx/actions/runs/50356928017/attempts/4), including 1,706 installed Word binding tests and 1,052 installed PowerPoint binding tests, Word and PowerPoint fidelity, the hosted workspace suite and publication dry run. The preceding three attempts lost required macOS arm64 runners before execution. The controlling attempt includes all three native compatibility hosts and signers. The local strict compatibility consumer independently authenticated 47 current rows per host, 141 total, against the registry on December 19. Its authority catalog digest is `1b72506064ca59c71c32d65e05c7f85308cbdc0f022f3cc542c039aebede0c05`.
 
 The approval-stage plan observations from December 18 describe verification pending at those checkpoints. The completed plan checklists and the December 19 integrated acceptance above record their final S98 disposition. F-X423's historical HLD wording records the original seven-file qualification, which the approved sprint definition assigns to F-X430 in S113.
+
+## S99, Modern DOCX collaboration
+
+### F-291, Tracked insertion and deletion authoring
+
+**Sprint.** S99
+**Completed.** 2026-12-19
+**Size.** L, 4 to 5 days. Individual effort was unrecorded.
+
+**What was built.** Integration `381e77c24`. Explicit checked text, paragraph, row and cell operations include reversible full-grid insertion.
+
+**Acceptance.** Native Word accepted and rejected scalar, fixed-width structural, full-grid and text-box controls. Word normalized auto-fit widths and one nested grid in the broader control. The fixed-width and full-grid geometry matched in both directions.
+
+### F-292, Property revisions and move ranges
+
+**Sprint.** S99
+**Completed.** 2026-12-19
+**Size.** L, 4 to 5 days. Individual effort was unrecorded.
+
+**What was built.** Integration `a72768c06`. Seven checked property snapshot families and paired inline and whole-paragraph moves.
+
+**Acceptance.** The reviewed implementation and local tests satisfy the user-approved S99 scope. The final Word accept and reject comparison and Open XML SDK validation remain unverified and were waived.
+
+### F-293, Complete comments and modern comment metadata
+
+**Sprint.** S99
+**Completed.** 2026-12-19
+**Size.** L, 4 to 5 days. Individual effort was unrecorded.
+
+**What was built.** Integration `25443afaa`. New threads carry modern metadata. Imported anchors retain their physical owners. Native copy and comment edits preserve the supported metadata joins.
+
+**Acceptance.** Word reopened copy and picture controls and preserved the anchors, durable IDs and the reply picture. Word rounded the dated reply and removed synthetic people records on save. Library round trips retained the exact time and people entries. Follow-up regression fixes are at `7204ef42e` and `20660bda1`.
+
+### F-294, Permission ranges and protection integration
+
+**Sprint.** S99
+**Completed.** 2026-12-19
+**Size.** M, 2 to 3 days. Individual effort was unrecorded.
+
+**What was built.** Integration `927674d34`. Checked permission ranges validate principals, preserve imported metadata and retain the checked endpoint sequence through compatible edits.
+
+**Acceptance.** Word reopened the library-authored read-only and forms controls and applied their declared edit ranges and field policies. Named-editor and imported dual-principal controls retained the documented precedence.
+
+### F-295, Comparison output as complete revisions
+
+**Sprint.** S99
+**Completed.** 2026-12-19
+**Size.** L, 4 to 5 days. Individual effort was unrecorded.
+
+**What was built.** Integration `8f83a3a9f`. Compare emits qualified property histories and restores both source views across related stories. Follow-up `23d966166` restores absent table properties on rejection.
+
+**Acceptance.** Word matched the tested table and related-story text and structure in both directions. In the mixed rejection control Word kept the edited comments, while rdocx recovered the original thread. Original reporter inputs remain scheduled in S113.
+
+### F-296, Collaboration identity and deterministic time policy
+
+**Sprint.** S99
+**Completed.** 2026-12-19
+**Size.** M, 2 to 3 days. Individual effort was unrecorded.
+
+**What was built.** Integration `efa13928e`. An explicit reusable context supplies identity and time to ordinary comments, revisions, comparison, fields and package metadata.
+
+**Acceptance.** The installed wheel produced byte-identical documents across two time zones and locales. Strict typing and release-mode stub checks passed with local symbol stripping disabled. Signing-specific A296-3 is excluded by the user.
+
+## S99 final integrated acceptance
+
+The verified product source is `97c50203f5ea4f88aa545363144e8d26580ff3ea`.
+The final acceptance applies that unchanged product evidence under the approved
+F-292 waiver. S99 delivered F-291 through F-296. PR #462 is scheduled as
+F-X438 in S100.
+
+The locked ordinary Rust workspace run passed 9,748 tests across 57 suites,
+with 90 ignored and zero failures. The installed Word binding passed 1,629 tests
+and all 96 rendering checks. Strict installed typing passed. Release-mode stub
+verification passed with local symbol stripping disabled after the stripped
+macOS build failed to load. The paired timezone and locale run produced identical
+DOCX bytes. Formatting, strict Clippy, both WASM checks, the no-default-features
+checks, documentation and README measurements passed. The workspace dry run
+verified 22 archives below 10 MiB. All 49 hashes and seven pixel baselines matched.
+
+The workspace command excluded the Python extension crates and selected the
+ordinary Rust cases. Installed Python used the pinned Wheel and viewer inputs.
+The identified cybersecurity cases and supply-chain vulnerability scan stayed
+outside the user-approved scope. The F-292 waiver is specific to the final
+Word differential and Open XML SDK results. Earlier pending notes in the plans
+describe checkpoints and remain as historical evidence.
+
+## S99.1 retained Mac benchmark delivery
+
+### F-X431, Reproduce the local 2026-12 Word benchmark baseline
+
+**Sprint.** S99.1
+**Completed.** 2026-12-20
+**Size.** M, estimated 2 to 3 days. Individual effort was unrecorded.
+
+**What was built.** Integration `09fefdf53` pins the edition, fixtures,
+Word and scoring stages. Both Mac binaries ran the full 1,000-case local
+conversion and comparison generation inputs. The released binary matched
+the publisher's 200 strict and 956 best-effort output sets. The candidate
+generated 205 strict and 956 best-effort outputs without loss. The pinned
+scorer matched the publisher on the ordinary scored control.
+
+**Acceptance.** The independent microscope and local native Word control
+confirmed reopening, PDF export, and the recovered original and edited
+text. Full score matrices and native cohort qualification carry to F-X437
+in S99.2 and F-X439 through F-X442 in S114.
+
+### F-X432, Discover installed Office fonts in Mac Word system layout
+
+**Sprint.** S99.1
+**Completed.** 2026-12-20
+**Size.** L, estimated 4 to 5 days. Individual effort was unrecorded.
+
+**What was built.** Integration `ea104b540` adds Office font discovery at
+the Word-only macOS system-font tier. Caller and embedded sources retain
+their precedence. Follow-up `3042aecaf` applies the same default and explicit
+system font policy to ordinary and caller-font PDF export.
+
+**Acceptance.** The paired local accepted and tracked PDFs selected the
+installed Calibri and Cambria faces. A collection control selected Cambria
+Math. The bundled PDFs were byte-identical. Focused priority and discovery
+tests and independent microscope passed. The Mac corpus family match and
+visual score targets carry to F-X437. Windows font matching carries to
+F-X439. One tracked-and-commented corpus control still fails layout in both
+views with an invalid multilingual glyph positioning or cluster range.
+F-X433 owns conversion failure investigation.
+
+## S99.1 final integrated acceptance
+
+The scoped sprint producer is `8ada39e1b6940a451afff1c7c1acae1e16c24b46`. F-X431 and F-X432 are
+delivered within the user-approved best-effort boundary. F-X433 through
+F-X437 carry to S99.2 with the existing Mac thresholds. The Windows
+qualification carries to S114. Issue 456 remains open and no leaderboard
+rank is claimed.
+
+The ordinary Rust workspace passed 9,789 tests across 57
+suites, with 91 ignored and 60 filtered out. The caller-font PDF
+test passed its equality comparisons in bundled and explicit system modes.
+The no-render PowerPoint suite passed 322 tests with its pinned Python oracle.
+Formatting, strict Clippy, repository policy checks, the no-default-features
+layout suite, WASM, docs and README examples passed. The dry run verified all
+22 archives below 10 MiB, with the largest at 9,726,010 bytes. The deterministic
+hash harness matched all 49 entries.
+
+Cybersecurity-specific cases, vulnerability scanning and the signing-based
+three-host release qualification were excluded under the repository scope
+rule. The original viewer, cache and PDF parity failures remain in the local
+receipts alongside the passing reruns.

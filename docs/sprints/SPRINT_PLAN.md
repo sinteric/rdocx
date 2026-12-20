@@ -761,7 +761,7 @@ S45 leaves one chart engine serving both families. Stopping after S51 leaves a
 document-automation product. S69 closes the first Word-depth programme. S73
 closes from-scratch generation for the five private business documents, and S99
 closes the broader modern DOCX authoring boundary. The advanced spreadsheet
-programme starts only after the S100 benchmark sprint and only if its feasibility gate confirms a gap
+programme starts at S103 after the S102 benchmark follow-up and only if its feasibility gate confirms a gap
 worth filling in the Rust ecosystem.
 
 | Sprints | Milestone | Stories | Days |
@@ -776,8 +776,11 @@ worth filling in the Rust ecosystem.
 | S65 to S69 | M22, Word depth | 12 | 44 |
 | S70 to S73 | M23, from-scratch business documents | 24 | 112 |
 | S74 to S75, S86, S89 to S91, S95.2 to S95.4, S97 to S99 | M24, modern DOCX authoring completeness | 47 | 219 |
-| S100 | M20, external Word benchmark fidelity | 6 | 21 |
-| S101 to S110 | M19, advanced spreadsheets | 21 | 85 |
+| S99.1 | X, Issue 456 Mac Word benchmark leaderboard | 7 | Estimate at design |
+| S99.2 | X, deferred Mac Word benchmark qualification | 5 | Estimate at design |
+| S114 | X, deferred Windows Word benchmark qualification | 4 | Estimate at design |
+| S102 | M20, external Word benchmark fidelity | 6 | 21 |
+| S103 to S112 | M19, advanced spreadsheets | 21 | 85 |
 
 The table counts milestone stories only. S70 also carries four cross-cutting
 Issue 67 and Issue 69 stories estimated at 12 developer-days. S76 through
@@ -3985,6 +3988,80 @@ closes identity and clock inputs. The sprint gate covers Word differential
 results, accept and reject views, and byte-identical output in deterministic
 mode.
 
+#### Sprint S99.1, Issue 456 Word benchmark leaderboard
+
+**Goal**: deliver the measured Mac baseline and verified Office font discovery.
+S99.2 owns the Mac rank and native Word cohort qualification.
+Run this sprint immediately after S99 and before S100. Freeze the benchmark
+edition and baselines before selecting fixes.
+
+| F-ID | Title | Size | Depends on |
+|------|-------|------|------------|
+| F-X431 | Reproduce the 2026-12 Word benchmark lanes | M | F-X413a, F-X413e |
+| F-X432 | Resolve Office font discovery and family matching | L | F-X431 |
+| F-X433 | Fix remaining conversion failures and clean pagination | L | F-X432 |
+| F-X434 | Improve tracked PDF markup fidelity | L | F-X432 |
+| F-X435 | Produce redlines that reopen in Word | L | F-X431 |
+| F-X436 | Expand comparison coverage with verified custody | L | F-X435 |
+| F-X437 | Qualify the integrated benchmark candidate and leaderboard rank | M | F-X433, F-X434, F-X436 |
+
+The [December 18 maintainer comment](https://github.com/tensorbee/rdocx/issues/456#issuecomment-7849469111)
+reports 0.18.0 accepted-view ITT means of 51.98 on Mac and 51.11 on Windows,
+and tracked-view means of 60.75 and 59.13. Missing outputs count as zero.
+The [Mac edition table](https://jandira-tech.github.io/neurotic_docx_bench/edition-2026-12/#conversion)
+shows a lead of 79.43, and the [Windows report](https://github.com/jandira-tech/neurotic_docx_bench/blob/8a050823210d6486967303d949f6c43df644dec2/results/edition_2612_winword/REPORT.md)
+shows a lead of 74.76. The best rdocx lane trails those snapshot leaders by
+18.68 and 15.63 points. The existing above-80 conversion objective remains the
+target on Mac in S99.2 and on Windows in S114. F-X437 checks the actual
+winning eligible Mac lane at qualification, including new results scored
+with the same corpus and oracle.
+
+The 442 clean documents have 92 and 109 page-count mismatches on Mac and
+Windows. The 436 tracked documents without comments score 45.02 and 44.55 in
+accepted view and 60.22 and 58.88 in tracked view. Font matches are 30% and 42%.
+Verify the macOS Office font inventory before attributing page-break
+differences to layout. F-X439 owns the Windows Arial and Symbol cases.
+The release comparison changed both the binary and font mode. Measure bundled
+and system font modes on the same binary before attributing the gain to fonts.
+
+Strict compare writes 200 of 1,000 redlines, with 176 scored and 10.98 ITT on
+each platform. Best effort writes 956, with 923 and 927 scored and ITT means
+of 40.77 and 40.96. The leading tool lanes score 75.69 on Mac and 74.64 on
+Windows, excluding Word's calibration row. Track progress toward first place
+on the full redline tables alongside the conversion objective. Compare the
+Accept All and Reject All subsets using their published denominators.
+The ordinary redline reopen failures and the high-volume
+strict refusal classes get separate owners. Preserve strict defaults and
+verified revision semantics across both modes. Stop and skip any affected work
+under the workflow stop rule. The sprint covers ordinary document conversion
+and revision interoperability only.
+
+Keep one scorecard in the existing sprint records. Rank the next fixes by
+measured impact and cohort breadth, one causal delta at a time. Compare each
+candidate against a reserved validation cohort and the existing deterministic
+render gates. Schedule another measured wave if the integrated score misses
+the goal. S102 retains Issue 377's historical comparison and uses S99.1's
+evidence for follow-up and publication rather than repeating qualified work.
+
+#### Sprint S99.2, Deferred Mac benchmark optimization and qualification
+
+The user approved closing S99.1 on the measured local baseline and verified Mac
+Office discovery fix. S99.2 carries the remaining benchmark acceptance work.
+Use the pinned inputs and retained receipts from S99.1. The Windows lanes
+remain assigned to S114.
+
+| F-ID | Title | Size | Depends on |
+|------|-------|------|------------|
+| F-X433 | Fix remaining conversion failures and clean pagination | L | F-X432 |
+| F-X434 | Improve tracked PDF markup fidelity | L | F-X432 |
+| F-X435 | Produce redlines that reopen in Word | L | F-X431 |
+| F-X436 | Expand comparison coverage with verified custody | L | F-X435 |
+| F-X437 | Qualify the integrated benchmark candidate and leaderboard rank | M | F-X433, F-X434, F-X436 |
+
+F-X437 retains the full Mac visual and native replay, the above-30% Mac
+family match target, and the independently verified above-80 and first-place
+conversion objective. It reports redline score and rank independently.
+
 #### Sprint S100, Drawings, diagrams, and embedded content
 
 **Goal**: complete the visible and packaged Word object surface across every
@@ -4000,10 +4077,12 @@ execution.
 | F-301 | SmartArt and diagram authoring in Word | L |
 | F-302 | Embedded objects, icons, and alternative-format parts | M |
 | F-303 | Drawing and embedded-content layout completion | L |
+| F-X438 | Qualify direct RGB page rendering for native previews | M |
 
 F-297 through F-302 build independent object families on the shared
 relationship model. F-303 is their integrated deterministic layout and render
-gate.
+gate. F-X438 separately qualifies the additive raster output in
+[PR 462](https://github.com/tensorbee/rdocx/pull/462) on existing laid-out pages.
 
 #### Sprint S101, Package extensibility and modern DOCX end gate
 
@@ -4267,6 +4346,21 @@ Resume each story when its required evidence is available. Preserve the acceptan
 | F-X426 | Verify comparison on the original reported document pair | S | Obtain the original pair, a sanitized equivalent or an equivalent reporter run. Preserve the successful reduced controls. |
 | F-X429 | Qualify the original PowerPoint shadow sources | S | Recover the original decks, static export and exact movie frames. Verify the existing 1 pt geometry and 0.99 SSIM limits and retain the cutoff 250 sensitivity record. |
 | F-X430 | Qualify the original Word furniture frame sources | M | Recover the seven original inputs and physical fonts. Run the original 0.5 pt frame-edge and following-flow checks on the same inputs. |
+
+#### Sprint S114, Deferred Windows Word benchmark qualification
+
+Start when a licensed Word for Windows runner or an equivalent repeatable
+maintainer run is available. Carry the Windows portions of S99.1 on the
+same Issue 456 corpus, using the pinned Word references and their eligible
+denominators. Preserve the published baseline and already verified local
+Mac evidence.
+
+| F-ID | Title | Size | Depends on |
+|------|-------|------|------------|
+| F-X439 | Replay the Windows Word baseline and qualify Office font selection | L | F-X431, F-X432 |
+| F-X440 | Qualify Windows conversion, pagination and tracked PDF markup | L | F-X433, F-X434, F-X439 |
+| F-X441 | Qualify Windows redline reopening and revision projections | L | F-X435, F-X436, F-X439 |
+| F-X442 | Qualify the Windows benchmark candidate and leaderboard rank | M | F-X437, F-X440, F-X441 |
 
 ## Future release boundaries
 
