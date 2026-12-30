@@ -29711,6 +29711,7 @@ mod tests {
         let tbl_bar_xml = format!(
             r#"<w:document xmlns:w="{word}"><w:body>
                 <w:tbl>
+                    <w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>
                     <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
                     <w:tr><w:tc>
                         <w:tcPr><w:tcBorders>

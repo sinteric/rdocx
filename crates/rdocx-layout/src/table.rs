@@ -1652,12 +1652,10 @@ fn layout_table_inner(
             if let Some(row_jc) = override_h.jc
                 && effective_table_alignment(Some(row_jc), bidi_visual) != effective_table_jc
             {
-                let edge_shift = if !bidi_visual && matches!(row_jc, ST_Jc::Left | ST_Jc::Start) {
-                    override_h.omitted_before
-                } else if bidi_visual && matches!(row_jc, ST_Jc::Right | ST_Jc::Start) {
-                    -override_h.omitted_before
-                } else {
-                    0.0
+                let edge_shift = match (bidi_visual, row_jc) {
+                    (false, ST_Jc::Left | ST_Jc::Start) => override_h.omitted_before,
+                    (true, ST_Jc::Left | ST_Jc::Start) => -override_h.omitted_before,
+                    _ => 0.0,
                 };
                 let target_x = compute_table_horizontal_offset(
                     Some(row_jc),
@@ -2052,8 +2050,7 @@ fn effective_table_alignment(jc: Option<ST_Jc>, bidi_visual: bool) -> EffectiveT
     if bidi_visual {
         match jc {
             Some(ST_Jc::Center) => EffectiveTableAlign::Center,
-            Some(ST_Jc::Left | ST_Jc::End) => EffectiveTableAlign::Left,
-            Some(ST_Jc::Right) => EffectiveTableAlign::Right,
+            Some(ST_Jc::Right | ST_Jc::End) => EffectiveTableAlign::Left,
             _ => EffectiveTableAlign::Start,
         }
     } else {
@@ -2075,8 +2072,10 @@ fn compute_table_horizontal_offset(
     if bidi_visual {
         match jc {
             Some(ST_Jc::Center) => (available_width - width) / 2.0,
-            Some(ST_Jc::Left | ST_Jc::End) => 0.0,
-            Some(ST_Jc::Right) => available_width - width,
+            // ECMA-376 `tblPr/jc`: "The interpretation of property is reversed
+            // if the parent table is right to left using the bidiVisual
+            // element", so `left` is the leading (right) margin here.
+            Some(ST_Jc::Right | ST_Jc::End) => 0.0,
             _ => available_width - width - indent,
         }
     } else {
@@ -2231,21 +2230,34 @@ fn autofit_column_widths(
     let properties = tbl.properties.as_ref();
     let layout_attr = properties.and_then(|properties| properties.layout.as_deref());
     let explicit_autofit = layout_attr == Some("autofit");
-    // ECMA defaults absent `w:tblLayout` to autofit. When `w:tblW` is
-    // explicitly `auto` and cells do not carry explicit `dxa` widths, autofit
-    // sizes columns to content (matching Word on auto-width tables with dummy
-    // `tblGrid`), while keeping explicit-`dxa` conformance tables and omitted-
-    // `tblW` narrow grids on their declared grid widths.
-    let implicit_auto_autofit = layout_attr.is_none() && authored_width_type == Some("auto");
+    let source_rows = accepted_table_rows(tbl, path, input);
+    // ECMA defaults absent `w:tblLayout` to autofit and an omitted `w:tblW`
+    // to `auto`. With an explicit `auto` table width, autofit sizes columns
+    // to content unless every cell carries an explicit `dxa` width, which keeps
+    // conformance tables on their declared grid. With the table width omitted
+    // as well, it engages only when no cell declares a width other than
+    // `auto`. Such a table declares nothing but its grid, which a generator
+    // writes as a guess, and Word sizes its columns to their content.
+    let implicit_auto_autofit = layout_attr.is_none()
+        && match authored_width_type {
+            Some("auto") => !rows_have_explicit_dxa_cell_widths(&source_rows, input.revision_view),
+            None => source_rows.iter().all(|(row, row_path)| {
+                projected_row_cells(row, row_path, input.revision_view)
+                    .iter()
+                    .all(|(cell, _, _)| {
+                        cell.properties
+                            .as_ref()
+                            .and_then(|properties| properties.width.as_ref())
+                            .is_none_or(|width| width.width_type == "auto")
+                    })
+            }),
+            Some(_) => false,
+        };
     let auto_width = !matches!(authored_width_type, Some(kind) if kind != "auto");
-    if (!explicit_autofit && !implicit_auto_autofit) || !auto_width || available_width <= 0.0 {
+    if !(explicit_autofit || implicit_auto_autofit) || !auto_width || available_width <= 0.0 {
         return Ok(None);
     }
 
-    let source_rows = accepted_table_rows(tbl, path, input);
-    if !explicit_autofit && rows_have_explicit_dxa_cell_widths(&source_rows, input.revision_view) {
-        return Ok(None);
-    }
     let max_projected_cols = source_rows
         .iter()
         .map(|(row, row_path)| {
@@ -6034,7 +6046,7 @@ mod tests {
     </w:tblPr>
     <w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="3000"/><w:gridCol w:w="2000"/></w:tblGrid>
     <w:tr>
-      <w:trPr><w:jc w:val="right"/><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/></w:trPr>
+      <w:trPr><w:jc w:val="left"/><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/></w:trPr>
       <w:tc><w:p><w:r><w:t>RtlGrid</w:t></w:r></w:p></w:tc>
     </w:tr>
   </w:tbl>
@@ -7504,6 +7516,7 @@ mod tests {
                 <w:tbl>
                     <w:tblPr>
                         <w:tblStyle w:val="StyledCells"/>
+                        <w:tblLayout w:type="fixed"/>
                         <w:tblLook w:firstRow="1"/>
                     </w:tblPr>
                     <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>

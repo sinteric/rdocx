@@ -75089,6 +75089,7 @@ mod tests {
         let doc_xml = format!(
             r#"<w:document xmlns:w="{word}"><w:body>
                 <w:tbl>
+                    <w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>
                     <w:tblGrid>
                         <w:gridCol w:w="3000"/>
                         <w:gridCol w:w="3000"/>
@@ -75146,6 +75147,7 @@ mod tests {
         let empty_grid_xml = format!(
             r#"<w:document xmlns:w="{word}"><w:body>
                 <w:tbl>
+                    <w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>
                     <w:tblGrid>
                         <w:tblGridChange w:id="1">
                             <w:tblGrid>
