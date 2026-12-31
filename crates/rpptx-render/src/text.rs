@@ -458,8 +458,12 @@ fn shape_run(
     };
     let font_size = style.font_size.unwrap_or(DEFAULT_FONT_SIZE);
     let typeface = typeface_for_text(style, &rendered_text);
-    let font_id =
-        font_manager.resolve_font_for_text(typeface, style.bold, style.italic, &rendered_text)?;
+    let font_id = font_manager.resolve_font_for_run_base(
+        typeface,
+        style.bold,
+        style.italic,
+        &rendered_text,
+    )?;
     let metrics = font_manager.metrics(font_id, font_size)?;
     let mut shaped = font_manager.shape_text(font_id, &rendered_text, font_size)?;
     if let Some(spacing) = style.spacing {

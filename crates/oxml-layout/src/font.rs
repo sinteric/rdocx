@@ -3496,7 +3496,18 @@ impl FontManager {
         }
 
         let fid = self.resolve_font_for_text(family, bold, italic, slice)?;
-        push_span(out, fid, base_offset..base_offset + slice.len());
+        let primary = self.resolve_font(family, bold, italic)?;
+        let draws_space = |id| self.index_of(id).is_some_and(|idx| self.covers(idx, ' '));
+        let space_font = if !draws_space(fid) && draws_space(primary) {
+            primary
+        } else {
+            fid
+        };
+        for (at, ch) in slice.char_indices() {
+            let start = base_offset + at;
+            let font = if ch.is_whitespace() { space_font } else { fid };
+            push_span(out, font, start..start + ch.len_utf8());
+        }
         Ok(())
     }
 
@@ -5698,13 +5709,20 @@ impl FontManager {
         let Some(index) = self.index_of(preferred) else {
             return preferred;
         };
-        if self.uncovered(index, text).is_empty() {
-            return preferred;
-        }
+        let has_space = self.covers(index, ' ');
         let required = text
             .chars()
-            .filter(|character| !is_ignorable_for_coverage(*character))
+            .filter(|&character| {
+                !is_ignorable_for_coverage(character)
+                    || (character.is_whitespace() && !character.is_control() && !has_space)
+            })
             .collect::<Vec<_>>();
+        if required
+            .iter()
+            .all(|&character| self.covers(index, character))
+        {
+            return preferred;
+        }
         let prefer_sans = is_sans_serif_family_name(&self.fonts[index].family);
         self.font_covering(&required, bold, italic, prefer_sans)
             .unwrap_or(preferred)
@@ -12744,6 +12762,60 @@ for feature in ['smcp=0','smcp=1']:
                 fm.uncovered(index, text).is_empty(),
                 "no bundled face covers {text}"
             );
+        }
+    }
+
+    fn assert_no_box(fm: &FontManager, font_id: FontId, part: &str, text: &str) {
+        let shaped = fm.shape_text(font_id, part, 12.0).unwrap();
+        assert!(
+            !shaped.glyph_ids.contains(&0),
+            "{part:?} of {text:?} draws a box"
+        );
+    }
+
+    #[test]
+    fn a_symbol_leaves_the_words_and_spaces_around_it_in_their_font() {
+        let mut fm = FontManager::new_deterministic().expect("bundled fonts should load");
+        let carlito = fm.resolve_font(Some("Carlito"), false, false).unwrap();
+        for text in ["☐ Done", "☐ A", "A ☑", "☐ ", "☐ ☑ ☒", "☐☑\u{00a0}"] {
+            let spans = fm
+                .split_run_by_font_coverage(Some("Carlito"), false, false, text)
+                .unwrap();
+            for (font_id, range) in spans {
+                let part = &text[range];
+                assert_no_box(&fm, font_id, part, text);
+                assert_eq!(
+                    font_id == carlito,
+                    !part.contains(['☐', '☑', '☒']),
+                    "{part:?} of {text:?} is in the wrong font"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_symbol_in_a_shaped_run_leaves_no_box() {
+        let mut fm = FontManager::new_deterministic().expect("bundled fonts should load");
+        for text in ["☐ Done", "☐ A", "☐ ", "☐ ☑ ☒", "10\u{00a0}km"] {
+            let font_id = fm
+                .resolve_font_for_run_base(Some("Carlito"), false, false, text)
+                .unwrap();
+            let mut segment = multilingual_test_segment(&mut fm, text, 12.0, None);
+            segment.font_id = font_id;
+            let spans = fm
+                .shape_multilingual_text(segment, None, TextDirection::LeftToRight, false)
+                .unwrap();
+            for span in spans {
+                assert!(
+                    !span.glyph_ids().contains(&0),
+                    "{:?} of {text:?} draws a box",
+                    span.text()
+                );
+                assert!(
+                    !span.text().contains('\u{00a0}') || span.base().font_id == font_id,
+                    "a no-break space left the font of its words"
+                );
+            }
         }
     }
 
