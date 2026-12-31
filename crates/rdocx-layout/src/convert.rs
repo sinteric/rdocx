@@ -1109,6 +1109,7 @@ mod tests {
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         };

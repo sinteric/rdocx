@@ -245,6 +245,8 @@ pub struct TextSegment {
     pub field_kind: Option<FieldKind>,
     /// Source field of a page-number placeholder, when attributable.
     pub field_source: Option<FieldSource>,
+    /// Whether this segment is the number that starts a note's own text.
+    pub note_mark: bool,
     /// If this segment is a note reference marker, which note it points at.
     pub note: Option<NoteRef>,
     /// Structural source of a note reference, independent of generated glyph text.
@@ -484,11 +486,13 @@ pub struct LineBreakParams {
     /// Whether `<w:compat>/<w:wpJustification/>` enables WordPerfect 6.x
     /// uniform glyph and space compression on justified Word lines.
     pub wp_justification: bool,
-    /// Whether `<w:autoSpaceDE>` inserts automatic spacing (`0.25 * ea_font_size`)
-    /// between East Asian characters and Latin letters.
+    /// Whether `<w:autoSpaceDE>` inserts automatic spacing between
+    /// East Asian characters and Latin letters, as wide as
+    /// [`FontManager::word_auto_space_em`] gives for the character before it.
     pub auto_space_de: bool,
-    /// Whether `<w:autoSpaceDN>` inserts automatic spacing (`0.25 * ea_font_size`)
-    /// between East Asian characters and ASCII digits.
+    /// Whether `<w:autoSpaceDN>` inserts automatic spacing between
+    /// East Asian characters and ASCII digits, as wide as
+    /// [`FontManager::word_auto_space_em`] gives for the character before it.
     pub auto_space_dn: bool,
 }
 
@@ -936,6 +940,7 @@ fn break_into_lines_recorded(
                         {
                             let raw = items_width_with_ea(
                                 next_items,
+                                fm,
                                 params.auto_space_de,
                                 params.auto_space_dn,
                             );
@@ -950,6 +955,7 @@ fn break_into_lines_recorded(
                             let raw = inline_item_width(&boxed.segment)
                                 + intra_item_ea_auto_space_extra(
                                     &boxed.segment,
+                                    fm,
                                     params.auto_space_de,
                                     params.auto_space_dn,
                                 );
@@ -2037,41 +2043,62 @@ fn is_digit_autospace_char(c: char) -> bool {
     c.is_ascii_digit()
 }
 
+#[derive(Debug, Clone, Copy)]
+struct TextEdge {
+    character: char,
+    font_id: FontId,
+    font_size: f64,
+    note_mark: bool,
+}
+
+impl TextEdge {
+    fn of(segment: &TextSegment, character: char) -> Self {
+        Self {
+            character,
+            font_id: segment.font_id,
+            font_size: segment.font_size,
+            note_mark: segment.note_mark || segment.note.is_some(),
+        }
+    }
+}
+
 fn ea_auto_space_gap(
-    prev: char,
-    next: char,
-    prev_size: f64,
-    next_size: f64,
+    prev: TextEdge,
+    next: TextEdge,
+    fm: &FontManager,
     auto_space_de: bool,
     auto_space_dn: bool,
 ) -> f64 {
-    if !auto_space_de && !auto_space_dn {
+    if (!auto_space_de && !auto_space_dn) || prev.note_mark || next.note_mark {
         return 0.0;
     }
-    let prev_ea = is_ea_autospace_char(prev);
-    let next_ea = is_ea_autospace_char(next);
+    let prev_ea = is_ea_autospace_char(prev.character);
+    let next_ea = is_ea_autospace_char(next.character);
     if prev_ea == next_ea {
         return 0.0;
     }
-    let other = if prev_ea { next } else { prev };
+    let other = if prev_ea {
+        next.character
+    } else {
+        prev.character
+    };
     let matches_rule = (auto_space_de && is_latin_autospace_char(other))
         || (auto_space_dn && is_digit_autospace_char(other));
     if matches_rule {
-        let ea_size = if prev_ea { prev_size } else { next_size };
-        0.25 * ea_size
+        fm.word_auto_space_em(prev.font_id, prev_ea) * prev.font_size
     } else {
         0.0
     }
 }
 
-fn line_item_text_ends(item: &LineItem) -> Option<(char, char, f64)> {
+fn line_item_text_ends(item: &LineItem) -> Option<(TextEdge, TextEdge)> {
     match item {
         LineItem::Text(seg)
             if !seg.text.is_empty() && seg.direction != TextDirection::RightToLeft =>
         {
             let first = seg.text.chars().next()?;
             let last = seg.text.chars().next_back()?;
-            Some((first, last, seg.font_size))
+            Some((TextEdge::of(seg, first), TextEdge::of(seg, last)))
         }
         LineItem::MultilingualText(span)
             if !span.text().is_empty()
@@ -2080,20 +2107,23 @@ fn line_item_text_ends(item: &LineItem) -> Option<(char, char, f64)> {
         {
             let first = span.text().chars().next()?;
             let last = span.text().chars().next_back()?;
-            Some((first, last, span.base().font_size))
+            Some((
+                TextEdge::of(span.base(), first),
+                TextEdge::of(span.base(), last),
+            ))
         }
         _ => None,
     }
 }
 
-fn inline_item_text_ends(item: &InlineItem) -> Option<(char, char, f64)> {
+fn inline_item_text_ends(item: &InlineItem) -> Option<(TextEdge, TextEdge)> {
     match item {
         InlineItem::Text(seg) | InlineItem::HyphenatedText { segment: seg, .. }
             if !seg.text.is_empty() && seg.direction != TextDirection::RightToLeft =>
         {
             let first = seg.text.chars().next()?;
             let last = seg.text.chars().next_back()?;
-            Some((first, last, seg.font_size))
+            Some((TextEdge::of(seg, first), TextEdge::of(seg, last)))
         }
         InlineItem::MultilingualText(span)
             if !span.text().is_empty()
@@ -2102,7 +2132,10 @@ fn inline_item_text_ends(item: &InlineItem) -> Option<(char, char, f64)> {
         {
             let first = span.text().chars().next()?;
             let last = span.text().chars().next_back()?;
-            Some((first, last, span.base().font_size))
+            Some((
+                TextEdge::of(span.base(), first),
+                TextEdge::of(span.base(), last),
+            ))
         }
         _ => None,
     }
@@ -2119,6 +2152,7 @@ fn is_zero_width_empty_line_item(item: &LineItem) -> bool {
 fn intra_item_ea_auto_space_prefix(
     item: &InlineItem,
     byte_limit: usize,
+    fm: &FontManager,
     auto_space_de: bool,
     auto_space_dn: bool,
 ) -> f64 {
@@ -2138,10 +2172,9 @@ fn intra_item_ea_auto_space_prefix(
             for ch in prefix.chars() {
                 if let Some(p) = prev {
                     extra += ea_auto_space_gap(
-                        p,
-                        ch,
-                        seg.font_size,
-                        seg.font_size,
+                        TextEdge::of(seg, p),
+                        TextEdge::of(seg, ch),
+                        fm,
                         auto_space_de,
                         auto_space_dn,
                     );
@@ -2158,14 +2191,12 @@ fn intra_item_ea_auto_space_prefix(
             }
             let prefix = &span.text()[..byte_limit.min(span.text().len())];
             let chars: Vec<char> = prefix.chars().collect();
-            let font_size = span.base().font_size;
             let mut extra = 0.0;
             for i in 0..chars.len().saturating_sub(1) {
                 let gap = ea_auto_space_gap(
-                    chars[i],
-                    chars[i + 1],
-                    font_size,
-                    font_size,
+                    TextEdge::of(span.base(), chars[i]),
+                    TextEdge::of(span.base(), chars[i + 1]),
+                    fm,
                     auto_space_de,
                     auto_space_dn,
                 );
@@ -2187,6 +2218,7 @@ fn intra_item_ea_auto_space_prefix(
 
 fn intra_item_ea_auto_space_extra(
     item: &InlineItem,
+    fm: &FontManager,
     auto_space_de: bool,
     auto_space_dn: bool,
 ) -> f64 {
@@ -2195,28 +2227,26 @@ fn intra_item_ea_auto_space_extra(
         InlineItem::MultilingualText(span) => span.text().len(),
         _ => return 0.0,
     };
-    intra_item_ea_auto_space_prefix(item, len, auto_space_de, auto_space_dn)
+    intra_item_ea_auto_space_prefix(item, len, fm, auto_space_de, auto_space_dn)
 }
 
-fn items_width_with_ea(items: &[InlineItem], auto_space_de: bool, auto_space_dn: bool) -> f64 {
+fn items_width_with_ea(
+    items: &[InlineItem],
+    fm: &FontManager,
+    auto_space_de: bool,
+    auto_space_dn: bool,
+) -> f64 {
     let mut total = 0.0;
-    let mut prev_end: Option<(char, f64)> = None;
+    let mut prev_end: Option<TextEdge> = None;
     for item in items {
-        let intra = intra_item_ea_auto_space_extra(item, auto_space_de, auto_space_dn);
+        let intra = intra_item_ea_auto_space_extra(item, fm, auto_space_de, auto_space_dn);
         let mut boundary = 0.0;
         if !is_zero_width_empty_text_item(item) {
-            if let Some((first, last, size)) = inline_item_text_ends(item) {
-                if let Some((prev_last, prev_size)) = prev_end {
-                    boundary = ea_auto_space_gap(
-                        prev_last,
-                        first,
-                        prev_size,
-                        size,
-                        auto_space_de,
-                        auto_space_dn,
-                    );
+            if let Some((first, last)) = inline_item_text_ends(item) {
+                if let Some(prev) = prev_end {
+                    boundary = ea_auto_space_gap(prev, first, fm, auto_space_de, auto_space_dn);
                 }
-                prev_end = Some((last, size));
+                prev_end = Some(last);
             } else {
                 prev_end = None;
             }
@@ -2228,6 +2258,7 @@ fn items_width_with_ea(items: &[InlineItem], auto_space_de: bool, auto_space_dn:
 
 fn apply_intra_item_ea_auto_spacing(
     item: &mut LineItem,
+    fm: &FontManager,
     auto_space_de: bool,
     auto_space_dn: bool,
 ) -> f64 {
@@ -2243,14 +2274,12 @@ fn apply_intra_item_ea_auto_spacing(
             if seg.advances.len() != chars.len() {
                 return 0.0;
             }
-            let font_size = seg.font_size;
             let mut extra = 0.0;
             for i in 0..chars.len().saturating_sub(1) {
                 let gap = ea_auto_space_gap(
-                    chars[i],
-                    chars[i + 1],
-                    font_size,
-                    font_size,
+                    TextEdge::of(seg, chars[i]),
+                    TextEdge::of(seg, chars[i + 1]),
+                    fm,
                     auto_space_de,
                     auto_space_dn,
                 );
@@ -2268,16 +2297,14 @@ fn apply_intra_item_ea_auto_spacing(
             if span.text().is_ascii() {
                 return 0.0;
             }
-            let font_size = span.base().font_size;
             let chars: Vec<char> = span.text().chars().collect();
             let mut adjustments = Vec::new();
             let mut extra = 0.0;
             for i in 0..chars.len().saturating_sub(1) {
                 let gap = ea_auto_space_gap(
-                    chars[i],
-                    chars[i + 1],
-                    font_size,
-                    font_size,
+                    TextEdge::of(span.base(), chars[i]),
+                    TextEdge::of(span.base(), chars[i + 1]),
+                    fm,
                     auto_space_de,
                     auto_space_dn,
                 );
@@ -2304,13 +2331,14 @@ fn apply_intra_item_ea_auto_spacing(
 fn apply_prev_boundary_ea_auto_spacing(
     prev_items: &mut [LineItem],
     next_item: &LineItem,
+    fm: &FontManager,
     auto_space_de: bool,
     auto_space_dn: bool,
 ) -> f64 {
     if !auto_space_de && !auto_space_dn {
         return 0.0;
     }
-    let Some((next_first, _, next_size)) = line_item_text_ends(next_item) else {
+    let Some((next_first, _)) = line_item_text_ends(next_item) else {
         return 0.0;
     };
     let Some(prev_idx) = prev_items
@@ -2319,17 +2347,10 @@ fn apply_prev_boundary_ea_auto_spacing(
     else {
         return 0.0;
     };
-    let Some((_, prev_last, prev_size)) = line_item_text_ends(&prev_items[prev_idx]) else {
+    let Some((_, prev)) = line_item_text_ends(&prev_items[prev_idx]) else {
         return 0.0;
     };
-    let gap = ea_auto_space_gap(
-        prev_last,
-        next_first,
-        prev_size,
-        next_size,
-        auto_space_de,
-        auto_space_dn,
-    );
+    let gap = ea_auto_space_gap(prev, next_first, fm, auto_space_de, auto_space_dn);
     if gap <= 0.0 {
         return 0.0;
     }
@@ -2396,12 +2417,14 @@ impl LineState {
         let mut line_item = inline_to_line_item(item);
         let intra_extra = apply_intra_item_ea_auto_spacing(
             &mut line_item,
+            fm,
             self.auto_space_de,
             self.auto_space_dn,
         );
         let boundary_gap = apply_prev_boundary_ea_auto_spacing(
             &mut self.items,
             &line_item,
+            fm,
             self.auto_space_de,
             self.auto_space_dn,
         );
@@ -2447,7 +2470,7 @@ impl LineState {
                 .rev()
                 .find(|item| !is_zero_width_empty_line_item(item))
                 .and_then(line_item_text_ends)
-                .map(|(_, last, size)| (last, size))
+                .map(|(_, last)| last)
         } else {
             None
         };
@@ -2456,23 +2479,23 @@ impl LineState {
                 for item in items {
                     let intra = intra_item_ea_auto_space_extra(
                         item,
+                        fm,
                         self.auto_space_de,
                         self.auto_space_dn,
                     );
                     let mut boundary = 0.0;
                     if !is_zero_width_empty_text_item(item) {
-                        if let Some((first, last, size)) = inline_item_text_ends(item) {
-                            if let Some((prev_last, prev_size)) = prev_end {
+                        if let Some((first, last)) = inline_item_text_ends(item) {
+                            if let Some(prev) = prev_end {
                                 boundary = ea_auto_space_gap(
-                                    prev_last,
+                                    prev,
                                     first,
-                                    prev_size,
-                                    size,
+                                    fm,
                                     self.auto_space_de,
                                     self.auto_space_dn,
                                 );
                             }
-                            prev_end = Some((last, size));
+                            prev_end = Some(last);
                         } else {
                             prev_end = None;
                         }
@@ -2498,23 +2521,23 @@ impl LineState {
                 for item in items {
                     let intra = intra_item_ea_auto_space_extra(
                         item,
+                        fm,
                         self.auto_space_de,
                         self.auto_space_dn,
                     );
                     let mut boundary = 0.0;
                     if !is_zero_width_empty_text_item(item) {
-                        if let Some((first, last, size)) = inline_item_text_ends(item) {
-                            if let Some((prev_last, prev_size)) = prev_end {
+                        if let Some((first, last)) = inline_item_text_ends(item) {
+                            if let Some(prev) = prev_end {
                                 boundary = ea_auto_space_gap(
-                                    prev_last,
+                                    prev,
                                     first,
-                                    prev_size,
-                                    size,
+                                    fm,
                                     self.auto_space_de,
                                     self.auto_space_dn,
                                 );
                             }
-                            prev_end = Some((last, size));
+                            prev_end = Some(last);
                         } else {
                             prev_end = None;
                         }
@@ -2532,7 +2555,7 @@ impl LineState {
         self.width - self.pending.map_or(0.0, |tab| tab.width())
     }
 
-    fn last_text_end(&self) -> Option<(char, f64)> {
+    fn last_text_end(&self) -> Option<TextEdge> {
         if !self.auto_space_de && !self.auto_space_dn {
             return None;
         }
@@ -2541,7 +2564,7 @@ impl LineState {
             .rev()
             .find(|item| !is_zero_width_empty_line_item(item))
             .and_then(line_item_text_ends)
-            .map(|(_, last, size)| (last, size))
+            .map(|(_, last)| last)
     }
 
     /// Where a tab appended to this line goes.
@@ -2969,7 +2992,7 @@ fn decimal_alignment_offset(
                 _ => text_prefix_width(segment, index, fm),
             };
             let ea_extra =
-                intra_item_ea_auto_space_prefix(item, index, auto_space_de, auto_space_dn);
+                intra_item_ea_auto_space_prefix(item, index, fm, auto_space_de, auto_space_dn);
             return Ok(Some(base + ea_extra));
         }
         *in_number |= ch.is_ascii_digit();
@@ -3883,7 +3906,7 @@ fn split_overlong_segment(
 
     let (auto_space_de, auto_space_dn) = ea_flags;
     let mut acc_width = 0.0;
-    let mut prev_end: Option<(char, f64)> = None;
+    let mut prev_end: Option<TextEdge> = None;
     let mut taken_any_cluster = false;
     let mut prefix: Vec<InlineItem> = Vec::new();
 
@@ -3897,27 +3920,20 @@ fn split_overlong_segment(
             }
             break;
         }
-        let boundary = if let Some((first, _, size)) = inline_item_text_ends(item)
-            && let Some((prev_last, prev_size)) = prev_end
+        let boundary = if let Some((first, _)) = inline_item_text_ends(item)
+            && let Some(prev) = prev_end
         {
-            ea_auto_space_gap(
-                prev_last,
-                first,
-                prev_size,
-                size,
-                auto_space_de,
-                auto_space_dn,
-            )
+            ea_auto_space_gap(prev, first, fm, auto_space_de, auto_space_dn)
         } else {
             0.0
         };
         let item_w = boundary
             + inline_item_width(item)
-            + intra_item_ea_auto_space_extra(item, auto_space_de, auto_space_dn);
+            + intra_item_ea_auto_space_extra(item, fm, auto_space_de, auto_space_dn);
         if acc_width + item_w <= limit + 0.01 {
             prefix.push(item.clone());
             acc_width += item_w;
-            prev_end = inline_item_text_ends(item).map(|(_, last, size)| (last, size));
+            prev_end = inline_item_text_ends(item).map(|(_, last)| last);
             taken_any_cluster = true;
             continue;
         }
@@ -3936,8 +3952,13 @@ fn split_overlong_segment(
                 let cluster_w: f64 = base.advances[char_cursor..char_cursor + cluster_chars]
                     .iter()
                     .sum();
-                let ea_prefix =
-                    intra_item_ea_auto_space_prefix(item, end_byte, auto_space_de, auto_space_dn);
+                let ea_prefix = intra_item_ea_auto_space_prefix(
+                    item,
+                    end_byte,
+                    fm,
+                    auto_space_de,
+                    auto_space_dn,
+                );
                 if sum + cluster_w + ea_prefix <= remaining_limit {
                     sum += cluster_w;
                     fit_clusters += 1;
@@ -3979,7 +4000,7 @@ fn split_overlong_segment(
             let cut_byte = cluster_ends[mid - 1];
             let candidate = split_hyphenation_item(item, 0, cut_byte, spacing, fm, None)?;
             let cand_w = inline_item_width(&candidate)
-                + intra_item_ea_auto_space_extra(&candidate, auto_space_de, auto_space_dn);
+                + intra_item_ea_auto_space_extra(&candidate, fm, auto_space_de, auto_space_dn);
             if acc_width + boundary + cand_w <= limit + 0.01 {
                 lo = mid;
                 best_head = Some(candidate);
@@ -4093,6 +4114,7 @@ fn split_text_subsegment(
         hyperlink_url: seg.hyperlink_url.clone(),
         field_kind: seg.field_kind,
         field_source: seg.field_source,
+        note_mark: false,
         note: seg.note,
         note_reference_source: seg.note_reference_source,
     }))
@@ -4213,21 +4235,14 @@ fn fitting_hyphenation(
     current_width: f64,
     available_width: f64,
     fm: &FontManager,
-    prev_end: Option<(char, f64)>,
+    prev_end: Option<TextEdge>,
     ea_flags: (bool, bool),
 ) -> Result<Option<FittingHyphenation>> {
     let (auto_space_de, auto_space_dn) = ea_flags;
-    let boundary = if let Some((first, _, size)) = inline_item_text_ends(segment)
-        && let Some((prev_last, prev_size)) = prev_end
+    let boundary = if let Some((first, _)) = inline_item_text_ends(segment)
+        && let Some(prev) = prev_end
     {
-        ea_auto_space_gap(
-            prev_last,
-            first,
-            prev_size,
-            size,
-            auto_space_de,
-            auto_space_dn,
-        )
+        ea_auto_space_gap(prev, first, fm, auto_space_de, auto_space_dn)
     } else {
         0.0
     };
@@ -4244,7 +4259,7 @@ fn fitting_hyphenation(
     };
     for &break_point in break_points.iter().rev() {
         let prefix = split_hyphenation_item(segment, 0, break_point, spacing, fm, None)?;
-        let intra = intra_item_ea_auto_space_extra(&prefix, auto_space_de, auto_space_dn);
+        let intra = intra_item_ea_auto_space_extra(&prefix, fm, auto_space_de, auto_space_dn);
         if current_width
             + boundary
             + inline_item_width(&prefix)
@@ -4317,6 +4332,7 @@ fn generated_hyphen(segment: &TextSegment, spacing: f64, fm: &FontManager) -> Re
         hyperlink_url: segment.hyperlink_url.clone(),
         field_kind: segment.field_kind,
         field_source: segment.field_source,
+        note_mark: segment.note_mark,
         note: segment.note,
         note_reference_source: segment.note_reference_source,
     })
@@ -4738,6 +4754,7 @@ fn shape_leader(
         hyperlink_url: None,
         field_kind: None,
         field_source: None,
+        note_mark: false,
         note: None,
         note_reference_source: None,
     })
@@ -5117,6 +5134,7 @@ mod tests {
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         }
@@ -5162,6 +5180,7 @@ mod tests {
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         }
@@ -8266,6 +8285,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }
@@ -8436,6 +8456,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }
@@ -9117,6 +9138,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }
@@ -9715,6 +9737,7 @@ mod tests {
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         };
@@ -9828,6 +9851,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             })
@@ -10177,6 +10201,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }
@@ -10239,6 +10264,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }
@@ -10449,6 +10475,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }
@@ -11418,6 +11445,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             })
@@ -11536,9 +11564,7 @@ mod tests {
     #[test]
     fn fx586_ea_autospace_de_and_dn() {
         let mut fm = FontManager::new_deterministic().unwrap();
-        let cjk_fid = fm
-            .resolve_font(Some("Noto Sans CJK SC"), false, false)
-            .unwrap();
+        let cjk_fid = fm.resolve_font(Some("Noto Sans SC"), false, false).unwrap();
         let lat_fid = fm.resolve_font(Some("Arial"), false, false).unwrap();
         let make_seg = |fm: &FontManager, fid: FontId, text: &str, sz: f64| {
             let shaped = fm.shape_text(fid, text, sz).unwrap();
@@ -11569,12 +11595,22 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             })
         };
 
-        // 1. Cross-item CJK <-> Latin and CJK <-> Digit at 12pt inserts exact 3.0pt (0.25em) each side.
+        let edge = |font_id: FontId, character: char, font_size: f64| TextEdge {
+            character,
+            font_id,
+            font_size,
+            note_mark: false,
+        };
+        let after_arial = 12.0 * fm.word_auto_space_em(lat_fid, false);
+        assert!((after_arial - 12.0 * 0.2207).abs() < 0.01);
+
+        // 1. Cross-item: 3.0pt (0.25em) after 12pt CJK, and Arial's own gap after 12pt Arial.
         let items = vec![
             make_seg(&fm, cjk_fid, "中文", 12.0),
             make_seg(&fm, lat_fid, "ABC", 12.0),
@@ -11624,18 +11660,18 @@ mod tests {
             .width;
 
         assert!(
-            ((both_w - off_w) - 12.0).abs() < 1e-6,
-            "4 transitions (文->A, C->中, 文->1, 3->中) at 12pt must add 4*3.0=12.0pt, got {:.4}",
+            ((both_w - off_w) - 2.0 * (3.0 + after_arial)).abs() < 1e-6,
+            "4 transitions (文->A, C->中, 文->1, 3->中) at 12pt must add 3.0pt after CJK and {after_arial}pt after Arial, got {:.4}",
             both_w - off_w
         );
         assert!(
-            ((de_only_w - off_w) - 6.0).abs() < 1e-6,
-            "autoSpaceDE only must add 2*3.0=6.0pt, got {:.4}",
+            ((de_only_w - off_w) - (3.0 + after_arial)).abs() < 1e-6,
+            "autoSpaceDE only must add half of that, got {:.4}",
             de_only_w - off_w
         );
         assert!(
-            ((dn_only_w - off_w) - 6.0).abs() < 1e-6,
-            "autoSpaceDN only must add 2*3.0=6.0pt, got {:.4}",
+            ((dn_only_w - off_w) - (3.0 + after_arial)).abs() < 1e-6,
+            "autoSpaceDN only must add half of that, got {:.4}",
             dn_only_w - off_w
         );
 
@@ -11649,7 +11685,7 @@ mod tests {
             make_seg(&fm, lat_fid, ".", 12.0),
             make_seg(&fm, lat_fid, "ABC", 12.0),
         ];
-        // Only "3->中" in the middle triggers DN (+3.0pt); all punctuation transitions add 0.
+        // Only "3->中" in the middle triggers DN; all punctuation transitions add 0.
         let p_off = break_into_lines(&punct_items, &base_params, &fm).unwrap()[0].width;
         let p_on = break_into_lines(
             &punct_items,
@@ -11663,8 +11699,8 @@ mod tests {
         .unwrap()[0]
             .width;
         assert!(
-            ((p_on - p_off) - 3.0).abs() < 1e-6,
-            "punctuation must not trigger autoSpaceDE/DN (expected +3.0pt only from 3->中), got {:.4}",
+            ((p_on - p_off) - after_arial).abs() < 1e-6,
+            "punctuation must not trigger autoSpaceDE/DN (expected a gap only from 3->中), got {:.4}",
             p_on - p_off
         );
 
@@ -11693,7 +11729,7 @@ mod tests {
             cjk_natural_w
         );
 
-        // 4. D6: Differing EA (16pt) vs Latin (10pt) font sizes must use 0.25 * ea_font_size = 4.0pt.
+        // 4. D6: Differing EA (16pt) vs Latin (10pt) font sizes must use the size before the gap, 0.25 * 16 = 4.0pt.
         let diff_sz_items = vec![
             make_seg(&fm, cjk_fid, "中文", 16.0),
             make_seg(&fm, lat_fid, "AB", 10.0),
@@ -11716,16 +11752,64 @@ mod tests {
         );
 
         // 5. D6 & N1: Hiragana, Katakana (excluding U+30A0/U+30FB punctuation), Hangul, Bopomofo.
-        assert_eq!(ea_auto_space_gap('あ', 'A', 12.0, 12.0, true, true), 3.0);
-        assert_eq!(ea_auto_space_gap('ア', '1', 12.0, 12.0, true, true), 3.0);
-        assert_eq!(ea_auto_space_gap('한', 'Z', 12.0, 12.0, true, true), 3.0);
-        assert_eq!(ea_auto_space_gap('ㄅ', '9', 12.0, 12.0, true, true), 3.0);
         assert_eq!(
-            ea_auto_space_gap('\u{30A0}', 'A', 12.0, 12.0, true, true),
+            ea_auto_space_gap(
+                edge(cjk_fid, 'あ', 12.0),
+                edge(lat_fid, 'A', 12.0),
+                &fm,
+                true,
+                true
+            ),
+            3.0
+        );
+        assert_eq!(
+            ea_auto_space_gap(
+                edge(cjk_fid, 'ア', 12.0),
+                edge(lat_fid, '1', 12.0),
+                &fm,
+                true,
+                true
+            ),
+            3.0
+        );
+        assert_eq!(
+            ea_auto_space_gap(
+                edge(cjk_fid, '한', 12.0),
+                edge(lat_fid, 'Z', 12.0),
+                &fm,
+                true,
+                true
+            ),
+            3.0
+        );
+        assert_eq!(
+            ea_auto_space_gap(
+                edge(cjk_fid, 'ㄅ', 12.0),
+                edge(lat_fid, '9', 12.0),
+                &fm,
+                true,
+                true
+            ),
+            3.0
+        );
+        assert_eq!(
+            ea_auto_space_gap(
+                edge(cjk_fid, '\u{30A0}', 12.0),
+                edge(lat_fid, 'A', 12.0),
+                &fm,
+                true,
+                true
+            ),
             0.0
         );
         assert_eq!(
-            ea_auto_space_gap('\u{30FB}', 'A', 12.0, 12.0, true, true),
+            ea_auto_space_gap(
+                edge(cjk_fid, '\u{30FB}', 12.0),
+                edge(lat_fid, 'A', 12.0),
+                &fm,
+                true,
+                true
+            ),
             0.0
         );
 
@@ -11734,7 +11818,7 @@ mod tests {
         //    leaves width == sum(advances) intact.
         let mut intra_text = inline_to_line_item(&make_seg(&fm, cjk_fid, "中文A1", 12.0));
         let before_w = intra_text.width();
-        let added = apply_intra_item_ea_auto_spacing(&mut intra_text, true, true);
+        let added = apply_intra_item_ea_auto_spacing(&mut intra_text, &fm, true, true);
         assert!(
             (added - 3.0).abs() < 1e-6,
             "文->A adds 3.0pt, got {added:.4}"
@@ -11759,7 +11843,7 @@ mod tests {
         }
         let non_before = non_one_to_one.width();
         assert_eq!(
-            apply_intra_item_ea_auto_spacing(&mut non_one_to_one, true, true),
+            apply_intra_item_ea_auto_spacing(&mut non_one_to_one, &fm, true, true),
             0.0
         );
         assert_eq!(non_one_to_one.width(), non_before);
@@ -11796,7 +11880,7 @@ mod tests {
         .unwrap();
         let mut ml_item = LineItem::MultilingualText(shaped_ml);
         let ml_before = ml_item.width();
-        let ml_added = apply_intra_item_ea_auto_spacing(&mut ml_item, true, true);
+        let ml_added = apply_intra_item_ea_auto_spacing(&mut ml_item, &fm, true, true);
         assert!(
             (ml_added - 3.0).abs() < 1e-6,
             "MultilingualText intra-item 文->A must add 3.0pt, got {ml_added:.4}"
@@ -11869,11 +11953,11 @@ mod tests {
             (single_digits_end - dec_stop).abs() < 0.05,
             "single-run 12元 must place end of '12' at dec_stop={dec_stop}, got {single_digits_end:.3}"
         );
-        // Verify '元' itself begins at dec_stop + 3.0pt in split-run (autoSpaceDN gap preserved).
+        // Verify '元' itself begins after the gap in split-run (autoSpaceDN gap preserved).
         let split_yuan_x = tab_width_of(&split_line[0]) + split_line[0].items[1].width();
         assert!(
-            (split_yuan_x - (dec_stop + 3.0)).abs() < 0.05,
-            "split-run '元' must start at dec_stop + 3.0pt, got {split_yuan_x:.3}"
+            (split_yuan_x - (dec_stop + after_arial)).abs() < 0.05,
+            "split-run '元' must start {after_arial}pt after dec_stop, got {split_yuan_x:.3}"
         );
 
         // 9. S2 discriminating tests:
@@ -11950,7 +12034,7 @@ mod tests {
         )
         .unwrap()
         .expect("EA-expanded overlong segment must split before exceeding limit");
-        let over_prefix_w = items_width_with_ea(&over_prefix, true, true);
+        let over_prefix_w = items_width_with_ea(&over_prefix, &fm, true, true);
         assert!(
             over_prefix_w <= over_limit + 0.01,
             "split_overlong_segment prefix ({over_prefix_w:.3}) must not exceed limit ({over_limit:.3})"
@@ -11974,12 +12058,31 @@ mod tests {
                 0.0,
                 hyp_limit,
                 &fm,
-                Some(('中', 12.0)),
+                Some(edge(cjk_fid, '中', 12.0)),
                 (true, true),
             )
             .unwrap()
             .is_none(),
             "with preceding 12pt EA char (+3.0pt boundary gap), 'abc-' must not claim to fit in hyp_limit"
         );
+
+        let latin_first = |size: f64| {
+            ea_auto_space_gap(
+                edge(lat_fid, '1', size),
+                edge(cjk_fid, '中', 30.0 - size),
+                &fm,
+                true,
+                true,
+            )
+        };
+        assert!((latin_first(20.0) - 2.0 * latin_first(10.0)).abs() < 1e-9);
+        let number = TextEdge {
+            note_mark: true,
+            ..edge(lat_fid, '1', 12.0)
+        };
+        let word = edge(cjk_fid, '中', 12.0);
+        for (prev, next) in [(number, word), (word, number)] {
+            assert_eq!(ea_auto_space_gap(prev, next, &fm, true, true), 0.0);
+        }
     }
 }

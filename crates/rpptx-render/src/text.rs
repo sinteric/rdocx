@@ -499,6 +499,7 @@ fn shape_run(
         hyperlink_url: style.hyperlink_url.clone(),
         field_kind: None,
         field_source: None,
+        note_mark: false,
         note: None,
         note_reference_source: None,
     })
@@ -3332,6 +3333,7 @@ mod tests {
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         };

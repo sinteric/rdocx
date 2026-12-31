@@ -18876,6 +18876,7 @@ mod tests {
             hyperlink_url: None,
             field_kind,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         }
@@ -20587,6 +20588,7 @@ mod tests {
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         };
@@ -20732,6 +20734,7 @@ mod tests {
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         };
@@ -21000,6 +21003,7 @@ mod tests {
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         };
@@ -21047,6 +21051,7 @@ mod tests {
             hyperlink_url: Some("https://example.com".to_string()),
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         };
@@ -25338,6 +25343,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             })];
@@ -25516,6 +25522,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             })];
@@ -25599,6 +25606,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             })];
@@ -25753,6 +25761,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }));
@@ -25805,6 +25814,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }));
@@ -25880,6 +25890,7 @@ mod tests {
                     hyperlink_url: None,
                     field_kind: None,
                     field_source: None,
+                    note_mark: false,
                     note: None,
                     note_reference_source: None,
                 }));
@@ -30917,6 +30928,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }
@@ -34034,6 +34046,7 @@ mod tests {
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             })],
@@ -34091,6 +34104,7 @@ mod tests {
                     hyperlink_url: None,
                     field_kind: None,
                     field_source: None,
+                    note_mark: false,
                     note: None,
                     note_reference_source: None,
                 }));
