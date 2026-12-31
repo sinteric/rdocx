@@ -24707,3 +24707,193 @@ Cybersecurity-specific cases, vulnerability scanning and the signing-based
 three-host release qualification were excluded under the repository scope
 rule. The original viewer, cache and PDF parity failures remain in the local
 receipts alongside the passing reruns.
+
+## Sprint S99.2
+
+### F-X544, Package the Word and PowerPoint WebAssembly bindings for npm
+
+**Sprint.** S99.2
+**Completed.** 2026-12-29
+**Size.** M, estimated 2 to 3 days. Actual developer effort was not recorded.
+
+**What was built.** `@tensorbee-io/rdocx-wasm` and `@tensorbee-io/rpptx-wasm`
+include the public WASM binary, TypeScript declarations, and entrypoints for
+Node ESM and browsers. The release workflow stages, packs, validates, and
+installs the local tarball using its absolute path. It keeps the two family
+builds and release versions separate.
+
+**Review and checks.** The retained independent feature review reports zero
+defects, smells, and nitpicks in its fifth pass. The public candidate passed
+both hosted WASM jobs and exact package inventory checks. The downloaded
+packages initialized in a clean browser consumer and round-tripped each
+format. Word also exported a PDF. The npm organization recognized both names,
+and both trusted publishers were configured. Publication remains a separate
+release action.
+
+### F-X590, Preserve ordered revision equations and improve Word markup layout
+
+**Sprint.** S99.2
+**Completed.** 2026-12-29
+**Size.** M, estimated 2 to 3 days. Actual developer effort was not recorded.
+
+**What was built.** Tracked and Accepted Word rendering now use the same
+ordered equation projection through modeled revision and content-control
+owners. The changes cover hyperlink ordering, Accepted joins, change bars,
+comment and cell balloons, page breaks, and double underline geometry. The
+system-font fallback for unavailable Stencil Std prefers Impact.
+
+**Review and checks.** The retained fourth independent review reported zero
+defects and zero spec or HLD mismatches. The accepted note about interleaving
+mixed deleted and inserted cell balloons remains optional. Positioned
+regressions check equation order and both revision views, including nested
+owners. Deterministic hashes and the hosted animation and Linux raster checks
+passed. The native Word qualification evidence stays in the local sprint
+records. Benchmark continuation is recorded in the carry table.
+
+### F-X591, Prepare Word and PowerPoint release candidates with npm WASM packages
+
+**Sprint.** S99.2
+**Completed.** 2026-12-29
+**Size.** L, estimated 4 to 5 days. Actual developer effort was not recorded.
+
+**What was built.** Prepared Word `v0.19.0` and PowerPoint `rpptx-v0.17.0`
+on score-free public history. Both release notes and manifest checks passed.
+The build-only workflow produced both Python and npm families and twelve
+native CLI archives. The reviewed source retains Rust 1.93 compatibility and
+retries temporary Word corpus server errors.
+
+**Review and checks.** The retained public feature review and bounded
+successor reviews covered release metadata and packaging corrections. CI
+passed on the exact reviewed candidate. Both npm tarballs, all twelve Python
+wheels, both source distributions, and all twelve CLI archives were validated.
+The downloaded Apple Silicon Python wheels installed on Python 3.9 and 3.12
+and exported PDFs. Strict typing and stub checks passed. The release approval,
+final `main` identity check, registry writes, and issue #456 reply follow
+sprint close.
+
+## S99.2 final integrated acceptance
+
+The verified product source is `b88276c74623bff4093aa7f91ed0ffbcf365d8a7`.
+[CI run 52398020437](https://github.com/tensorbee/rdocx/actions/runs/52398020437)
+passed its aggregate gate in attempt 1, including the native compatibility
+and signing jobs, stable and minimum-toolchain suites, both Python suites,
+both fidelity jobs, WASM, documentation, and deterministic rendering checks.
+The local all-targets and all-features Clippy check passed. The deterministic
+hash harness matched all 49 entries against the reviewed baseline. All 22
+retained Rust dry-run archives matched the inventory and remained below
+10 MiB.
+
+[Build-only rehearsal 52416508831](https://github.com/tensorbee/rdocx/actions/runs/52416508831/attempts/4)
+passed at the same source. Earlier attempts retained their passing output
+while the PowerPoint Apple Silicon CLI waited for a hosted runner. The
+successful retry produced the missing archive and passed the aggregate CLI
+inventory check. The planned release versions remain unpublished. Nine
+stories remain carried to S100 and S102 as recorded in `CURRENT_SPRINT.md`.
+
+### Deterministic Word baseline reconciliation
+
+The score-free snapshot `282ec08c7` imports the cumulative, previously
+labelled Word rendering baseline. Comparing its manifest with public base
+`98734c79d` changes 28 of 49 entries. Each of `contract`, `feature_showcase`,
+`invoice`, `letter`, `proposal`, `quote`, and `report` changes its first-page
+PNG, PDF bytes, PDF page streams, and PDF resources. The other 21 entries
+match. The manifest's single reason records the last change made before the
+import, the F-X590 double underline adjustment.
+
+The retained source-bound manifest pairs give the following chronological
+attribution. Counts describe each story's own step. An entry may change
+again in a later step.
+
+| Story | Declared change | Entries changed in that step |
+|-------|-----------------|------------------------------|
+| F-X467 | Exact line spacing in the showcase | 2 showcase PDF bytes and pages |
+| F-X488 | Trailing cell paragraph height after a nested table in the showcase | 2 showcase PDF bytes and pages |
+| F-X491 | Underlines use the font's TrueType metrics | 2 showcase PDF bytes and pages |
+| F-X501 | Run shading in the showcase | 2 showcase PDF bytes and pages |
+| F-X502 | Word group header banners | 8 letter and proposal entries, all four kinds for each |
+| F-X511 | Percentage table widths and grid geometry | 13 entries across contract, invoice, proposal, quote, and report |
+| F-X519 | Three-line widow control in the contract | 3 contract PNG, PDF bytes, and pages |
+| F-X523 | Spacing around an empty next-page section break in the showcase | 2 showcase PDF bytes and pages |
+| F-X540 | Word small capitals | 3 showcase PDF bytes, pages, and resources |
+| F-X542 | Default-off OpenType ligatures with Word opt-in | 27 entries across all seven samples |
+| F-X564 | Table paint order, border conflicts, shading, glyph highlights, and strikeouts | 14 PDF byte and page entries across all seven samples |
+| F-X590 | Word double underline offset and gap | 2 showcase PDF bytes and pages |
+
+At the snapshot, the last differing value for each of the 28 entries comes
+from F-X502 (proposal PNG), F-X542 (13 entries, including all seven PDF
+resources), F-X564 (12 entries), or F-X590 (showcase PDF bytes and pages).
+The snapshot manifest matches the retained cumulative manifest byte for byte.
+The public F-X590 follow-up `5341c0e08` changes only those same two showcase
+PDF entries again, after restoring the qualified size-based stroke thickness.
+The showcase PDF resources and first-page PNG match the snapshot.
+
+The Linux raster manifest update `c2fce54ab` is a separate observation. The
+paired Ubuntu 24.04 x86_64 runs with pinned Poppler 26.01.0 reproduced all
+seven public-base entries and repeated the candidate raster capture with
+identical results. All seven page-one rasters changed at the same dimensions
+as the base. Final hosted CI passed both the 49-entry deterministic hash
+harness and the Linux raster gate.
+
+### Completion and carry clarification, 2026-12-29
+
+This final acceptance supersedes the pre-final readiness statements in the
+approved F-X544, F-X590, and F-X591 design plans. Their final-source hosting,
+artifact, trusted publisher setup, fidelity, and integrated verification
+checks are complete as recorded above. Sprint close, separate release
+approval at the closed `main` SHA, registry publication and verification, and
+the Neurotic DOCX benchmark reply on issue #456 remain subsequent operations.
+
+The S99.2 scope is the three delivered stories listed above. The nine carried
+stories use the destinations in `CURRENT_SPRINT.md` and `BACKLOG.md`.
+F-X438 carries to S100, and F-X433, F-X434, F-X435, F-X436, F-X437, F-X457,
+F-X460, and F-X468 carry to S102 under the Word benchmark work. Use these
+records for sprint assignment while the planning index and carry heading await
+their next planning-view update.
+
+### F-X564 baseline entry correction
+
+The F-X564 row in the reconciliation above records 14 changes. The retained
+before and after manifests show 12 PDF entries and two PNG entries across
+six samples. The PDF bytes and page streams changed for `contract`,
+`feature_showcase`, `invoice`, `proposal`, `quote`, and `report`. The
+page-one PNGs changed for `invoice` and `quote`. The `letter` entries and
+all PDF resource entries matched during that step. The cumulative net
+counts and the last recorded contributor for each entry remain as stated.
+
+
+## Sprint S99.3
+
+### F-X592, Prepare corrected unified Word and PowerPoint releases
+
+**Sprint.** S99.3
+**Completed.** 2026-12-29
+**Size.** M, estimated 2 to 3 days. Actual developer effort was not recorded.
+
+**What was built.** The tag workflow passes a verified local absolute
+tarball path to npm. The npm matrix proves the operation offline in dry-run
+mode. Both Python source builds normalize GNU-format output from maturin to
+POSIX pax before attestation. PowerPoint and its shared OOXML crates advance
+to 0.17.1. Word retains 0.19.0 and consumes the new shared version.
+
+**Review and checks.** Independent feature review pass 2 found zero defects,
+smells, or nitpicks. Deterministic rendering matches all 49 recorded hashes.
+Local strict Clippy and both WASM target checks passed. The scoped release
+policy checks exercise the relative npm path and the POSIX pax conversion
+boundary. All 22 exact Rust publication dry-run archives are under 10 MiB.
+
+The verified product source is `b38131df701eb94d322428c82ebf86a2cd3cdc88`.
+[CI run 52488469664](https://github.com/tensorbee/rdocx/actions/runs/52488469664)
+passed all required jobs and the aggregate gate. The
+[build-only rehearsal 52488415238](https://github.com/tensorbee/rdocx/actions/runs/52488415238/attempts/3)
+passed at the same source. It reused successful artifacts from earlier jobs
+and completed the PowerPoint Apple Silicon CLI and final-source CI evidence.
+Both npm packages passed their fresh Node checks. The two source archives use
+POSIX pax, the twelve Python wheels match the expected platform inventory, and
+the twelve CLI archives contain the expected executables, README and license.
+The Apple Silicon Python wheels passed isolated Python 3.9 and 3.12 runtime
+checks, strict typing, and stub verification.
+
+The partial PowerPoint 0.17.0 tag and its crates.io and PyPI uploads remain in
+place. No npm or GitHub release was created for that attempt. The new families
+remain unpublished until sprint close and separate release approval. Issue
+#456 remains open for the score-free benchmark rerun after publication.
