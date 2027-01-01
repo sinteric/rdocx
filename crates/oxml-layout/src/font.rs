@@ -6712,8 +6712,8 @@ fn word_average_char_width(font: &LoadedFont, face: &ttf_parser::Face) -> Option
         ("Liberation Serif" | "Liberation Sans" | "Liberation Mono", ..) => {
             version_two_average_char_width(face).map(|width| width / em)
         }
-        ("Carlito", false, false) => Some(CALIBRI_AVERAGE_CHAR_WIDTH_EM),
-        ("Caladea", false, false) => Some(CAMBRIA_AVERAGE_CHAR_WIDTH_EM),
+        ("Carlito", bold, italic) => Some(calibri_average_char_width_em(bold, italic)),
+        ("Caladea", bold, italic) => Some(cambria_average_char_width_em(bold, italic)),
         _ => {
             let os2 = face
                 .raw_face()
@@ -6724,8 +6724,24 @@ fn word_average_char_width(font: &LoadedFont, face: &ttf_parser::Face) -> Option
     }
 }
 
-const CALIBRI_AVERAGE_CHAR_WIDTH_EM: f64 = 1067.0 / 2048.0;
-const CAMBRIA_AVERAGE_CHAR_WIDTH_EM: f64 = 1260.0 / 2048.0;
+fn calibri_average_char_width_em(bold: bool, italic: bool) -> f64 {
+    let units = match (bold, italic) {
+        (false, _) => 1067.0,
+        (true, false) => 1098.0,
+        (true, true) => 1099.0,
+    };
+    units / 2048.0
+}
+
+fn cambria_average_char_width_em(bold: bool, italic: bool) -> f64 {
+    let units = match (bold, italic) {
+        (false, false) => 1260.0,
+        (false, true) => 1111.0,
+        (true, false) => 1228.0,
+        (true, true) => 1198.0,
+    };
+    units / 2048.0
+}
 
 fn version_two_average_char_width(face: &ttf_parser::Face) -> Option<f64> {
     const SPACE_WEIGHT: u32 = 166;
@@ -12843,20 +12859,22 @@ for feature in ['smcp=0','smcp=1']:
     #[test]
     fn the_automatic_gap_is_the_one_word_leaves_after_each_font() {
         let mut fm = FontManager::new_deterministic().expect("bundled fonts should load");
-        for (family, bold, measured_in_word) in [
-            ("Times New Roman", false, 0.2004),
-            ("Times New Roman", true, 0.2134),
-            ("Arial", false, 0.2207),
-            ("Courier New", false, 0.3000),
-            ("Calibri", false, 0.2605),
-            ("Cambria", false, 0.3076),
+        for (family, points_at_12) in [
+            ("Times New Roman", [2.405, 2.561, 2.411, 2.473]),
+            ("Arial", [2.648, 2.871, 2.648, 2.871]),
+            ("Calibri", [3.126, 3.217, 3.126, 3.220]),
+            ("Cambria", [3.691, 3.598, 3.255, 3.510]),
+            ("Courier New", [3.601; 4]),
         ] {
-            let font_id = fm.resolve_font(Some(family), bold, false).unwrap();
-            let gap = fm.word_auto_space_em(font_id, false);
-            assert!(
-                (gap - measured_in_word).abs() < 0.0005,
-                "{family} bold={bold} leaves {gap}, Word leaves {measured_in_word}"
-            );
+            let faces = [(false, false), (true, false), (false, true), (true, true)];
+            for ((bold, italic), in_word) in faces.into_iter().zip(points_at_12) {
+                let font_id = fm.resolve_font(Some(family), bold, italic).unwrap();
+                let gap = 12.0 * fm.word_auto_space_em(font_id, false);
+                assert!(
+                    (gap - in_word).abs() < 0.005,
+                    "{family} bold={bold} italic={italic} leaves {gap}, Word leaves {in_word}"
+                );
+            }
         }
         let chinese = fm.resolve_font(Some("Noto Sans SC"), false, false).unwrap();
         for after_east_asian in [true, false] {
