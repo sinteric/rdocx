@@ -1156,11 +1156,15 @@ defaults to off, which asks for nothing.
 `w:autoSpaceDE` and `w:autoSpaceDN` are modeled, authored, and applied in Word
 line layout (defaulting to enabled when omitted): each East Asian (Han,
 Hiragana, Katakana, Hangul, or Bopomofo) transition adjacent to a Latin letter
-(`w:autoSpaceDE`) or ASCII digit (`w:autoSpaceDN`) on the same line inserts
-`0.25 * ea_font_size` on the preceding glyph advance without adding a trailing
-gap across line wraps or next to punctuation. `w:overflowPunct` remains modeled
-and authored without hanging punctuation, which is the remaining metric work
-the DOCX-033 row records.
+(`w:autoSpaceDE`) or ASCII digit (`w:autoSpaceDN`) on the same line widens the
+preceding glyph advance, without adding a trailing gap across line wraps, next
+to punctuation, or next to a note number. The font and size of the character
+before the gap decide its width, as in PDFs saved by Word 16.118 for Mac. A font
+with East Asian letters gives a quarter of the width of one, for its Latin
+letters and digits too. Any other font gives half of its average character width
+(OS/2 `xAvgCharWidth`), and a bundled substitute gives that of the font it
+stands for. `w:overflowPunct` remains modeled and authored without hanging
+punctuation, which is the remaining metric work the DOCX-033 row records.
 
 **`w:eastAsianLayout`.** One base-character advance is one em of the run's own
 size, which is the character cell ECMA's two-lines-in-one fits a run into. It

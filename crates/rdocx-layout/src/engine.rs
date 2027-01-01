@@ -14333,6 +14333,7 @@ fn field_replacement(
                     hyperlink_url: None,
                     field_kind: run.field_kind,
                     field_source: run.field_source,
+                    note_mark: false,
                     note: run.note,
                     note_reference_source: run.note_reference_source,
                 };
@@ -14507,6 +14508,7 @@ fn field_replacement(
                 hyperlink_url: None,
                 field_kind: run.field_kind,
                 field_source: run.field_source,
+                note_mark: false,
                 note: run.note,
                 note_reference_source: run.note_reference_source,
             };
@@ -17295,6 +17297,7 @@ fn layout_paragraph_with_source_and_table(
                         hyperlink_url: None,
                         field_kind: None,
                         field_source: None,
+                        note_mark: false,
                         note: None,
                         note_reference_source: None,
                     }));
@@ -17378,6 +17381,7 @@ fn layout_paragraph_with_source_and_table(
                                 hyperlink_url: None,
                                 field_kind: None,
                                 field_source: None,
+                                note_mark: false,
                                 note: None,
                                 note_reference_source: None,
                             }));
@@ -18400,6 +18404,7 @@ fn layout_paragraph_with_source_and_table(
                         hyperlink_url: current_hyperlink_url.clone(),
                         field_kind: None,
                         field_source: None,
+                        note_mark: true,
                         note: None,
                         note_reference_source: None,
                     }));
@@ -18498,6 +18503,7 @@ fn layout_paragraph_with_source_and_table(
                         hyperlink_url: current_hyperlink_url.clone(),
                         field_kind: Some(kind),
                         field_source: None,
+                        note_mark: false,
                         note: None,
                         note_reference_source: None,
                     }));
@@ -18755,6 +18761,7 @@ fn layout_paragraph_with_source_and_table(
                             hyperlink_url: current_hyperlink_url.clone(),
                             field_kind: effective_field_kind,
                             field_source: stored_source,
+                            note_mark: false,
                             note: None,
                             note_reference_source: None,
                         };
@@ -19227,6 +19234,7 @@ fn layout_paragraph_with_source_and_table(
                                         hyperlink_url: current_hyperlink_url.clone(),
                                         field_kind: segment_field_kind,
                                         field_source: segment_field_source,
+                                        note_mark: false,
                                         note: None,
                                         note_reference_source: None,
                                     }));
@@ -19304,6 +19312,7 @@ fn layout_paragraph_with_source_and_table(
                         hyperlink_url: None,
                         field_kind: None,
                         field_source: None,
+                        note_mark: false,
                         note: Some(NoteRef { stream, id: *id }),
                         note_reference_source: source_node.and_then(|node| {
                             let offset = u32::try_from(if stored_cache {
@@ -19403,6 +19412,7 @@ fn layout_paragraph_with_source_and_table(
                         hyperlink_url: current_hyperlink_url.clone(),
                         field_kind: None,
                         field_source: None,
+                        note_mark: false,
                         note: None,
                         note_reference_source: None,
                     }));
@@ -19455,6 +19465,7 @@ fn layout_paragraph_with_source_and_table(
                             hyperlink_url: current_hyperlink_url.clone(),
                             field_kind: None,
                             field_source: None,
+                            note_mark: false,
                             note: None,
                             note_reference_source: None,
                         }));
@@ -19822,6 +19833,7 @@ fn layout_paragraph_with_source_and_table(
                 hyperlink_url: None,
                 field_kind: None,
                 field_source: None,
+                note_mark: false,
                 note: None,
                 note_reference_source: None,
             }));
@@ -20573,6 +20585,7 @@ fn push_structural_field_marker(
         hyperlink_url: None,
         field_kind: Some(kind),
         field_source,
+        note_mark: false,
         note: None,
         note_reference_source: None,
     };
@@ -43450,6 +43463,7 @@ mod tests {
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         };
@@ -53326,6 +53340,48 @@ mod tests {
     }
 
     #[test]
+    fn a_note_number_has_no_automatic_gap_beside_east_asian_text() {
+        let glyph_runs = |auto_space: bool| {
+            let mut input = make_input_with_footnote(&[]);
+            let note = &mut input.footnotes.as_mut().unwrap().footnotes[0].paragraphs[0];
+            note.runs.truncate(1);
+            note.add_run("中界1中");
+            note.properties = Some(CT_PPr {
+                auto_space_dn: Some(auto_space),
+                ..Default::default()
+            });
+            let BodyContent::Paragraph(body) = Arc::make_mut(&mut input.document.body.content[0])
+            else {
+                panic!("the fixture body starts with a paragraph");
+            };
+            body.runs[0] = rdocx_oxml::text::CT_R::new("中");
+            body.add_run("界");
+            body.properties = note.properties.clone();
+            let layout = deterministic_layout(&input);
+            compatibility_page_elements(&layout.pages[0])
+                .iter()
+                .filter_map(|element| match element {
+                    PositionedElement::MultilingualText(run) => {
+                        Some((run.logical_text.clone(), run.x_advances.iter().sum::<f64>()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (with, without) = (glyph_runs(true), glyph_runs(false));
+        assert_eq!(
+            with.iter().map(|run| run.0.as_str()).collect::<Vec<_>>(),
+            ["中", "1", "界", "1", "中", "界", "1", "中"]
+        );
+        let added = with
+            .iter()
+            .zip(&without)
+            .map(|(with, without)| ((with.1 - without.1) * 100.0).round() / 100.0)
+            .collect::<Vec<_>>();
+        assert_eq!(added, [0.0, 0.0, 0.0, 0.0, 0.0, 2.75, 2.87, 0.0]);
+    }
+
+    #[test]
     fn a_multi_segment_footnote_does_not_stack_its_segments_at_one_x() {
         let input = make_input_with_footnote(&["Alpha", "Beta", "Gamma"]);
         let mut engine = Engine::new();
@@ -62110,6 +62166,7 @@ mod tests {
                     hyperlink_url: None,
                     field_kind: Some(FieldKind::Page),
                     field_source: Some(source),
+                    note_mark: false,
                     note: Some(NoteRef {
                         stream: NoteStream::Footnote,
                         id: 7,
@@ -84638,24 +84695,25 @@ mod tests {
         });
         let xs: Vec<f64> = row_max_x.values().copied().collect();
         assert_eq!(xs.len(), 5, "expected 5 paragraph rows, got {row_max_x:?}");
+        let one_word = 12.0 * (0.25 + 1067.0 / 2048.0 / 2.0);
         assert!(
-            ((xs[0] - xs[1]) - 12.0).abs() < 0.25,
-            "default autoSpaceDE/DN must add 12.0pt vs both disabled, got {:.3}pt",
+            ((xs[0] - xs[1]) - 2.0 * one_word).abs() < 0.01,
+            "default autoSpaceDE/DN must add a gap on each side of two words vs both disabled, got {:.3}pt",
             xs[0] - xs[1]
         );
         assert!(
-            ((xs[2] - xs[1]) - 6.0).abs() < 0.25,
-            "autoSpaceDE=0 alone must retain 6.0pt DN gap, got {:.3}pt",
+            ((xs[2] - xs[1]) - one_word).abs() < 0.01,
+            "autoSpaceDE=0 alone must retain the DN gaps, got {:.3}pt",
             xs[2] - xs[1]
         );
         assert!(
-            ((xs[3] - xs[1]) - 6.0).abs() < 0.25,
-            "autoSpaceDN=0 alone must retain 6.0pt DE gap, got {:.3}pt",
+            ((xs[3] - xs[1]) - one_word).abs() < 0.01,
+            "autoSpaceDN=0 alone must retain the DE gaps, got {:.3}pt",
             xs[3] - xs[1]
         );
         assert!(
-            ((xs[4] - xs[1]) - 6.0).abs() < 0.25,
-            "style-inherited autoSpaceDE=0 must retain 6.0pt DN gap, got {:.3}pt",
+            ((xs[4] - xs[1]) - one_word).abs() < 0.01,
+            "style-inherited autoSpaceDE=0 must retain the DN gaps, got {:.3}pt",
             xs[4] - xs[1]
         );
 

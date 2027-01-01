@@ -4853,6 +4853,33 @@ impl FontManager {
         })
     }
 
+    /// The automatic gap Word leaves after a character of this font where East
+    /// Asian text meets a Latin letter or a digit, as a share of the font size.
+    ///
+    /// A font with East Asian letters gives a quarter of the width of one, for
+    /// its Latin letters and digits too. Any other font gives half of its
+    /// OS/2 `xAvgCharWidth`. The font of the character after the gap has no
+    /// part in it.
+    pub fn word_auto_space_em(&self, font_id: FontId, after_east_asian: bool) -> f64 {
+        const FULL_WIDTH: f64 = 1.0;
+        let Ok(font) = self.get_font(font_id) else {
+            return FULL_WIDTH / 4.0;
+        };
+        let Ok(face) = ttf_parser::Face::parse(&font.data, font.face_index) else {
+            return FULL_WIDTH / 4.0;
+        };
+        let em = f64::from(font.units_per_em);
+        let east_asian = ['가', '中']
+            .into_iter()
+            .find_map(|letter| face.glyph_hor_advance(face.glyph_index(letter)?))
+            .map(|advance| f64::from(advance) / em);
+        match east_asian {
+            Some(width) => width / 4.0,
+            None if after_east_asian => FULL_WIDTH / 4.0,
+            None => word_average_char_width(font, &face).unwrap_or(FULL_WIDTH / 2.0) / 2.0,
+        }
+    }
+
     /// TrueType `post` table underline center offset below the baseline and
     /// stroke thickness in points when the face declares negative
     /// `underlinePosition` and positive `underlineThickness`.
@@ -6677,6 +6704,60 @@ fn binary_source_owns_bytes(db: &fontdb::Database, id: fontdb::ID, owner: &Arc<[
         #[allow(unreachable_patterns)]
         _ => false,
     }
+}
+
+fn word_average_char_width(font: &LoadedFont, face: &ttf_parser::Face) -> Option<f64> {
+    let em = f64::from(font.units_per_em);
+    match (font.family.as_str(), font.bold, font.italic) {
+        ("Liberation Serif" | "Liberation Sans" | "Liberation Mono", ..) => {
+            version_two_average_char_width(face).map(|width| width / em)
+        }
+        ("Carlito", bold, italic) => Some(calibri_average_char_width_em(bold, italic)),
+        ("Caladea", bold, italic) => Some(cambria_average_char_width_em(bold, italic)),
+        _ => {
+            let os2 = face
+                .raw_face()
+                .table(ttf_parser::Tag::from_bytes(b"OS/2"))?;
+            let units = i16::from_be_bytes(os2.get(2..4)?.try_into().ok()?);
+            (units > 0).then(|| f64::from(units) / em)
+        }
+    }
+}
+
+fn calibri_average_char_width_em(bold: bool, italic: bool) -> f64 {
+    let units = match (bold, italic) {
+        (false, _) => 1067.0,
+        (true, false) => 1098.0,
+        (true, true) => 1099.0,
+    };
+    units / 2048.0
+}
+
+fn cambria_average_char_width_em(bold: bool, italic: bool) -> f64 {
+    let units = match (bold, italic) {
+        (false, false) => 1260.0,
+        (false, true) => 1111.0,
+        (true, false) => 1228.0,
+        (true, true) => 1198.0,
+    };
+    units / 2048.0
+}
+
+fn version_two_average_char_width(face: &ttf_parser::Face) -> Option<f64> {
+    const SPACE_WEIGHT: u32 = 166;
+    const LETTER_WEIGHTS: [u32; 26] = [
+        64, 14, 27, 35, 100, 20, 14, 42, 63, 3, 6, 35, 20, 56, 56, 17, 4, 49, 56, 71, 31, 10, 18,
+        3, 18, 2,
+    ];
+    let weighted = ('a'..='z')
+        .zip(LETTER_WEIGHTS)
+        .chain([(' ', SPACE_WEIGHT)])
+        .map(|(character, weight)| {
+            let advance = face.glyph_hor_advance(face.glyph_index(character)?)?;
+            Some(u32::from(advance) * weight)
+        })
+        .sum::<Option<u32>>()?;
+    Some(f64::from(weighted) / 1000.0)
 }
 
 fn font_data_for_face(
@@ -8988,6 +9069,7 @@ for feature in ['smcp=0','smcp=1']:
             hyperlink_url: None,
             field_kind: None,
             field_source: None,
+            note_mark: false,
             note: None,
             note_reference_source: None,
         }
@@ -11034,6 +11116,7 @@ for feature in ['smcp=0','smcp=1']:
                     hyperlink_url: None,
                     field_kind: None,
                     field_source: None,
+                    note_mark: false,
                     note: None,
                     note_reference_source: None,
                 },
@@ -12771,6 +12854,32 @@ for feature in ['smcp=0','smcp=1']:
             !shaped.glyph_ids.contains(&0),
             "{part:?} of {text:?} draws a box"
         );
+    }
+
+    #[test]
+    fn the_automatic_gap_is_the_one_word_leaves_after_each_font() {
+        let mut fm = FontManager::new_deterministic().expect("bundled fonts should load");
+        for (family, points_at_12) in [
+            ("Times New Roman", [2.405, 2.561, 2.411, 2.473]),
+            ("Arial", [2.648, 2.871, 2.648, 2.871]),
+            ("Calibri", [3.126, 3.217, 3.126, 3.220]),
+            ("Cambria", [3.691, 3.598, 3.255, 3.510]),
+            ("Courier New", [3.601; 4]),
+        ] {
+            let faces = [(false, false), (true, false), (false, true), (true, true)];
+            for ((bold, italic), in_word) in faces.into_iter().zip(points_at_12) {
+                let font_id = fm.resolve_font(Some(family), bold, italic).unwrap();
+                let gap = 12.0 * fm.word_auto_space_em(font_id, false);
+                assert!(
+                    (gap - in_word).abs() < 0.005,
+                    "{family} bold={bold} italic={italic} leaves {gap}, Word leaves {in_word}"
+                );
+            }
+        }
+        let chinese = fm.resolve_font(Some("Noto Sans SC"), false, false).unwrap();
+        for after_east_asian in [true, false] {
+            assert_eq!(fm.word_auto_space_em(chinese, after_east_asian), 0.25);
+        }
     }
 
     #[test]
