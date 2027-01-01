@@ -22754,8 +22754,9 @@ mod f266a_mixed_script_typography {
     /// applied to a value whose sign of zero has been normalised, because
     /// `format!("{:.4}", -0.0)` renders `-0.0000`.
     /// F-X533 aligns the Arabic and Hebrew paragraphs to their right margin.
+    /// The space between two Hangul words is drawn from `w:ascii`, as Word does.
     pub(super) const MIXED_SCRIPT_GEOMETRY_DIGEST: &str =
-        "abae570119bd2b6e41c5474530a4fd2de26b442f5d127082925149ceac534c92";
+        "ceb3e1ad58c4ae0d85b38298cf898b870258831cb01a7a029c78193dd8120328";
 
     /// One page holding all five scripts, authored through the public facade.
     ///

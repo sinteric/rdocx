@@ -661,7 +661,8 @@ pub(crate) fn singleton_script_sizes(
     {
         return None;
     }
-    let display = u64::from(nominal).checked_mul(u64::from(script.y_size as u16))? / upm;
+    let display =
+        (u64::from(nominal).checked_mul(u64::from(script.y_size as u16))? + upm / 2) / upm;
     let rise = u64::from(nominal).checked_mul(u64::from(script.y_offset as u16))? / upm;
     if display == 0 || rise == 0 || display >= u64::from(nominal) || rise >= u64::from(nominal) {
         return None;
@@ -726,7 +727,7 @@ pub(crate) fn restore_singleton_script_mark(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn issue290_script_halfpoint_floor_uses_actual_face_recommendations() {
+    fn issue290_script_halfpoint_rounding_uses_actual_face_recommendations() {
         let mut manager = FontManager::new_deterministic().unwrap();
         let selected = manager.resolve_font(Some("Carlito"), false, false).unwrap();
         let original = manager.font_data(selected).unwrap();
@@ -739,7 +740,7 @@ mod tests {
             .unwrap();
         let offset = record.offset as usize;
         let mut observed = Vec::new();
-        for recommendation in [1303u16, 1304] {
+        for recommendation in [1256u16, 1257] {
             let mut bytes = original.data.to_vec();
             bytes[offset + 20..offset + 22].copy_from_slice(&recommendation.to_be_bytes());
             let mut physical = FontManager::new_with_fonts(vec![("Carlito".into(), bytes.clone())]);

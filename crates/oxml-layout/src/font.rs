@@ -4827,30 +4827,66 @@ impl FontManager {
     pub fn word_line_metrics(&self, font_id: FontId, size_pt: f64) -> Result<FontMetrics> {
         let font = self.get_font(font_id)?;
         let scale = size_pt / font.units_per_em as f64;
-        let units = font.word_line.unwrap_or(WordLineUnits {
-            ascent: i32::from(font.ascender),
-            descent: -i32::from(font.descender),
-            leading: i32::from(font.line_gap).max(0),
-            own_split: None,
-            cjk: false,
-        });
-
-        let (ascent, descent, leading) = units.own_split.filter(|_| font.own_face).unwrap_or((
-            units.ascent,
-            units.descent,
-            units.leading,
-        ));
-        let extra = if units.cjk {
-            f64::from(units.ascent + units.descent) * 0.15
-        } else {
-            0.0
-        };
+        let (ascent, descent, leading, extra) = word_line_parts(font);
         Ok(FontMetrics {
-            ascent: (f64::from(ascent) + extra) * scale,
-            descent: (f64::from(descent) + extra) * scale,
-            line_gap: f64::from(leading) * scale,
+            ascent: (ascent + extra) * scale,
+            descent: (descent + extra) * scale,
+            line_gap: leading * scale,
             units_per_em: font.units_per_em,
         })
+    }
+
+    /// The size and the baseline shift, positive upwards, that Word gives
+    /// superscript or subscript text of this font beside `size_pt` text.
+    ///
+    /// The size is the font's OS/2 superscript or subscript height, rounded
+    /// to half a point. The shift is the font's OS/2 offset, kept small
+    /// enough for the small text to stay inside the line of the full size. A
+    /// font whose superscript values are not between a quarter and three
+    /// quarters of an em gets 60 percent and a rise of 40 percent. Measured
+    /// in Word 16.118 on 16 fonts.
+    pub fn word_script_placement(
+        &self,
+        font_id: FontId,
+        size_pt: f64,
+        superscript: bool,
+    ) -> Result<(f64, f64)> {
+        const DEFAULT_SIZE_EM: f64 = 0.6;
+        const DEFAULT_RISE_EM: f64 = 0.4;
+        let font = self.get_font(font_id)?;
+        let em = f64::from(font.units_per_em);
+        let in_em = |metrics: ttf_parser::ScriptMetrics| {
+            (
+                f64::from(metrics.y_size) / em,
+                f64::from(metrics.y_offset) / em,
+            )
+        };
+        let values = ttf_parser::Face::parse(&font.data, font.face_index)
+            .ok()
+            .and_then(|face| {
+                Some((
+                    in_em(face.superscript_metrics()?),
+                    in_em(face.subscript_metrics()?),
+                ))
+            })
+            .filter(|((size, rise), _)| {
+                (0.25..=0.75).contains(size) && (0.25..=0.75).contains(rise)
+            });
+        let (size_em, offset_em) = match (values, superscript) {
+            (Some((upper, _)), true) => upper,
+            (Some((_, lower)), false) => lower,
+            (None, true) => (DEFAULT_SIZE_EM, DEFAULT_RISE_EM),
+            (None, false) => (DEFAULT_SIZE_EM, f64::INFINITY),
+        };
+        let size = (size_pt * size_em * 2.0).round() / 2.0;
+        let offset = offset_em * size_pt;
+        let (ascent, descent, leading, extra) = word_line_parts(font);
+        let shift = if superscript {
+            offset.min(((ascent + extra + leading) * size_pt - ascent * size) / em)
+        } else {
+            -offset.min((descent + extra) * (size_pt - size) / em)
+        };
+        Ok((size, shift))
     }
 
     /// The automatic gap Word leaves after a character of this font where East
@@ -6704,6 +6740,34 @@ fn binary_source_owns_bytes(db: &fontdb::Database, id: fontdb::ID, owner: &Arc<[
         #[allow(unreachable_patterns)]
         _ => false,
     }
+}
+
+/// Word's ascent, descent and external leading of a face and the part it adds
+/// above and below an East Asian one, in design units.
+fn word_line_parts(font: &LoadedFont) -> (f64, f64, f64, f64) {
+    let units = font.word_line.unwrap_or(WordLineUnits {
+        ascent: i32::from(font.ascender),
+        descent: -i32::from(font.descender),
+        leading: i32::from(font.line_gap).max(0),
+        own_split: None,
+        cjk: false,
+    });
+    let (ascent, descent, leading) = units.own_split.filter(|_| font.own_face).unwrap_or((
+        units.ascent,
+        units.descent,
+        units.leading,
+    ));
+    let extra = if units.cjk {
+        f64::from(units.ascent + units.descent) * 0.15
+    } else {
+        0.0
+    };
+    (
+        f64::from(ascent),
+        f64::from(descent),
+        f64::from(leading),
+        extra,
+    )
 }
 
 fn word_average_char_width(font: &LoadedFont, face: &ttf_parser::Face) -> Option<f64> {
@@ -9108,6 +9172,47 @@ for feature in ['smcp=0','smcp=1']:
                 (metrics.line_gap - leading * scale).abs() < 1e-9,
                 "{family}"
             );
+        }
+    }
+
+    /// Word 16.118 at 200 points, where the Liberation faces and Carlito carry
+    /// the OS/2 values of Times New Roman, Arial, Courier New and Calibri.
+    /// Its PDF coordinates are multiples of 0.24 points.
+    #[test]
+    fn word_script_placement_is_the_os2_size_and_an_offset_kept_inside_the_line() {
+        let mut manager = FontManager::new_deterministic().expect("bundled fonts load");
+        for (family, rise, drop) in [
+            ("Times New Roman", 70.56, 15.12),
+            ("Arial", 69.60, 15.12),
+            ("Courier New", 58.56, 21.12),
+            ("Calibri", 66.48, 18.96),
+        ] {
+            let font_id = manager
+                .resolve_font(Some(family), false, false)
+                .expect("bundled face resolves");
+            let upper = manager.word_script_placement(font_id, 200.0, true).unwrap();
+            let lower = manager
+                .word_script_placement(font_id, 200.0, false)
+                .unwrap();
+            assert_eq!((upper.0, lower.0), (130.0, 130.0), "{family}");
+            assert!((upper.1 - rise).abs() < 0.37, "{family} {}", upper.1);
+            assert!((lower.1 + drop).abs() < 0.37, "{family} {}", lower.1);
+        }
+        let font_id = manager
+            .resolve_font(Some("Times New Roman"), false, false)
+            .expect("bundled face resolves");
+        for (size, expected) in [
+            (8.0, 5.0),
+            (10.0, 6.5),
+            (10.5, 7.0),
+            (11.0, 7.0),
+            (12.0, 8.0),
+            (14.0, 9.0),
+            (20.0, 13.0),
+            (36.0, 23.5),
+        ] {
+            let placed = manager.word_script_placement(font_id, size, true).unwrap();
+            assert_eq!(placed.0, expected, "{size}");
         }
     }
 

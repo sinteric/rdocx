@@ -3200,6 +3200,21 @@ fn split_simple_table_row_depth(
     }
     let mut first = row.clone();
     let mut rest = row.clone();
+    // The boxes of the part that stays end with it, and those of the part that
+    // moves on start one gap below its top, not the two below a table's top.
+    let table_edge_gap = match &row.cell_spacing {
+        Some(spacing) if row.cells.iter().all(|cell| cell.is_first_row) => spacing.gap,
+        _ => 0.0,
+    };
+    if let Some(spacing) = first.cell_spacing.as_mut() {
+        spacing.inset_bottom = 0.0;
+    }
+    if let Some(spacing) = rest.cell_spacing.as_mut() {
+        spacing.inset_top -= table_edge_gap;
+        for cell in &mut rest.cells {
+            cell.is_first_row = false;
+        }
+    }
     let mut first_semantics = semantics.cloned();
     let mut rest_semantics = semantics.cloned();
     let mut first_height: f64 = 0.0;
@@ -3438,7 +3453,11 @@ fn split_simple_table_row_depth(
             cell.margin_bottom
         };
         first_cell.border_band_bottom = 0.0;
-        rest_cell.margin_top = if has_more { cell.margin_top } else { 0.0 };
+        rest_cell.margin_top = if has_more {
+            cell.margin_top - table_edge_gap
+        } else {
+            0.0
+        };
         rest_cell.border_band_top = 0.0;
         if !has_more {
             rest_cell.margin_bottom = 0.0;
@@ -3561,6 +3580,9 @@ fn refit_table_row_fragment(
 ) -> Option<TableRow> {
     let mut adjusted = pending.clone();
     adjusted.offset_left = template.offset_left;
+    if let (Some(spacing), Some(selected)) = (&mut adjusted.cell_spacing, template.cell_spacing) {
+        spacing.gap = selected.gap;
+    }
     let mut height = pending.min_height;
     for (cell_index, cell) in adjusted.cells.iter_mut().enumerate() {
         let selected = template.cells.get(cell_index)?;
@@ -5328,8 +5350,8 @@ impl<'a> Pager<'a> {
                             &mut page_chunk,
                             std::borrow::Cow::Owned(fragment),
                             fragment_semantics.map(std::borrow::Cow::Owned),
-                            first_fragment,
-                            false,
+                            first_fragment || pending.cell_spacing.is_some(),
+                            pending.cell_spacing.is_some(),
                             None,
                         );
                         pending = rest;
@@ -7530,8 +7552,8 @@ impl<'a> Pager<'a> {
                         fragment,
                         fragment_semantics,
                         row_y,
-                        first_fragment,
-                        false,
+                        first_fragment || pending.cell_spacing.is_some(),
+                        pending.cell_spacing.is_some(),
                         None,
                     );
                     row_y += fragment_height;
@@ -16420,19 +16442,22 @@ fn render_table_chunk(
                 continue;
             }
             if let Some(shading) = cell.shading {
+                let extent = Rect {
+                    x: cell_x,
+                    y: placed.row_y,
+                    width: cell.width,
+                    height: cell.merged_height,
+                };
                 chunk_bg.push(PositionedElement::FilledRect {
-                    rect: Rect {
-                        x: cell_x,
-                        y: placed.row_y,
-                        width: cell.width,
-                        height: cell.merged_height,
-                    },
+                    rect: spaced_cell_box(rows, placed, cell_idx, extent, table_borders, bidi)
+                        .map_or(extent, |(_, inside)| inside),
                     color: shading,
                 });
             }
             cell_x += cell.width;
         }
     }
+    shade_cell_gaps(rows, table_x, table_borders, bidi, &mut chunk_bg);
 
     // Pass 2: resolve shared borders via ECMA-376 section 17.4.39, close
     // corners cleanly, and paint diagonal cell borders under cell text.
@@ -16472,6 +16497,134 @@ fn render_table_chunk(
     }
 
     Ok(chunk_layers)
+}
+
+/// The box of a cell in a row with `w:tblCellSpacing`, and the area inside its
+/// borders, for the cell's `extent` on the grid. `None` in any other row.
+fn spaced_cell_box<'a>(
+    rows: &[PlacedTableRow<'_>],
+    placed: &'a PlacedTableRow<'_>,
+    cell_index: usize,
+    extent: Rect,
+    table_borders: Option<&'a rdocx_oxml::table::CT_TblBorders>,
+    bidi: bool,
+) -> Option<(crate::table::CellBox<'a>, Rect)> {
+    let row = placed.row.as_ref();
+    let spacing = row.cell_spacing.as_ref()?;
+    let cell = &row.cells[cell_index];
+    let is_first = cell_index == 0;
+    let is_last = cell_index + 1 == row.cells.len();
+    let (left_is_outer, right_is_outer) = if bidi {
+        (is_last, is_first)
+    } else {
+        (is_first, is_last)
+    };
+    let cell_box = spacing.cell_box(
+        cell.borders.as_ref(),
+        row.table_borders.as_ref().or(table_borders),
+        left_is_outer,
+        right_is_outer,
+    );
+    // A box that goes on through a vertical merge ends with the last row of it.
+    let end = extent.y + extent.height;
+    let inset_bottom = rows
+        .iter()
+        .find(|other| (other.row_y + other.row.height - end).abs() < 0.01)
+        .and_then(|other| other.row.cell_spacing.as_ref())
+        .unwrap_or(spacing)
+        .inset_bottom;
+    let top = extent.y + cell.border_band_top + spacing.inset_top;
+    let inside = Rect {
+        x: extent.x + cell_box.inset_left,
+        y: top,
+        width: (extent.width - cell_box.inset_left - cell_box.inset_right).max(0.0),
+        height: (end - cell.border_band_bottom - inset_bottom - top).max(0.0),
+    };
+    Some((cell_box, inside))
+}
+
+/// Fill what the cell boxes of rows with `w:tblCellSpacing` leave free with the
+/// table's own shading. Word leaves the boxes themselves without it.
+fn shade_cell_gaps(
+    rows: &[PlacedTableRow<'_>],
+    table_x: f64,
+    table_borders: Option<&rdocx_oxml::table::CT_TblBorders>,
+    bidi: bool,
+    elements: &mut Vec<PositionedElement>,
+) {
+    for placed in rows {
+        let row = placed.row.as_ref();
+        let Some((spacing, color)) = row
+            .cell_spacing
+            .as_ref()
+            .and_then(|spacing| Some((spacing, spacing.shading?)))
+        else {
+            continue;
+        };
+        let mut x = table_x + row.offset_left;
+        let num_cells = row.cells.len();
+        for visual_idx in 0..num_cells {
+            let cell_idx = if bidi {
+                num_cells - 1 - visual_idx
+            } else {
+                visual_idx
+            };
+            let cell = &row.cells[cell_idx];
+            let extent = Rect {
+                x,
+                y: placed.row_y,
+                width: cell.width,
+                height: row.height,
+            };
+            x += cell.width;
+            let Some((_, inside)) =
+                spaced_cell_box(rows, placed, cell_idx, extent, table_borders, bidi)
+            else {
+                continue;
+            };
+            let right = extent.x + extent.width;
+            let bottom = extent.y + extent.height;
+            let inside_top = if cell.is_vmerge_continue {
+                extent.y
+            } else {
+                inside.y
+            };
+            let inside_bottom = if cell.merge_with_below {
+                bottom
+            } else {
+                bottom - table_bottom_band(row) - spacing.inset_bottom
+            };
+            let inside_right = inside.x + inside.width;
+            for (x0, y0, x1, y1) in [
+                (extent.x, extent.y, right, inside_top),
+                (extent.x, inside_bottom, right, bottom),
+                (extent.x, inside_top, inside.x, inside_bottom),
+                (inside_right, inside_top, right, inside_bottom),
+            ] {
+                if x1 > x0 + 1e-6 && y1 > y0 + 1e-6 {
+                    elements.push(PositionedElement::FilledRect {
+                        rect: Rect {
+                            x: x0,
+                            y: y0,
+                            width: x1 - x0,
+                            height: y1 - y0,
+                        },
+                        color,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The height the table's bottom border takes in `row`. A cell that starts a
+/// vertical merge can hold the band of a later row, so the least one is it.
+fn table_bottom_band(row: &TableRow) -> f64 {
+    row.cells
+        .iter()
+        .map(|cell| cell.border_band_bottom)
+        .reduce(f64::min)
+        .unwrap_or(0.0)
 }
 
 /// Render a single table row (delegating to `render_table_chunk`).
@@ -17557,12 +17710,124 @@ fn emit_chunk_table_borders(
     let mut horiz_candidates: Vec<HorizCandidate> = Vec::new();
     let mut vert_candidates: Vec<VertCandidate> = Vec::new();
 
-    for placed in rows {
+    for (row_position, placed) in rows.iter().enumerate() {
         let row = placed.row.as_ref();
         let row_y = placed.row_y;
         let effective_table_borders = row.table_borders.as_ref().or(table_borders);
         let mut cell_x = table_x + row.offset_left;
         let num_cells = row.cells.len();
+
+        if row.cell_spacing.is_some() {
+            let parse = |edge: Option<&CT_BorderEdge>| {
+                crate::table::resolved_cell_edge(None, edge).and_then(parse_table_border_edge)
+            };
+            let row_bottom = row_y + row.height;
+            let row_left = cell_x;
+            for visual_idx in 0..num_cells {
+                let cell_idx = if bidi {
+                    num_cells - 1 - visual_idx
+                } else {
+                    visual_idx
+                };
+                let cell = &row.cells[cell_idx];
+                let extent = Rect {
+                    x: cell_x,
+                    y: row_y,
+                    width: cell.width,
+                    height: cell.merged_height,
+                };
+                cell_x += cell.width;
+                if cell.is_vmerge_continue {
+                    continue;
+                }
+                let Some((cell_box, inside)) =
+                    spaced_cell_box(rows, placed, cell_idx, extent, table_borders, bidi)
+                else {
+                    continue;
+                };
+                // Every border of a box lies outside the box, so its corners
+                // are where the centres of the borders beside it meet.
+                let band =
+                    |edge: Option<ResolvedBorderEdge>| edge.map_or(0.0, |edge| edge.band_size());
+                let (top, bottom) = (parse(cell_box.top), parse(cell_box.bottom));
+                let (left, right) = (parse(cell_box.left), parse(cell_box.right));
+                let left_x = inside.x - band(left) / 2.0;
+                let right_x = inside.x + inside.width + band(right) / 2.0;
+                let top_y = inside.y - band(top);
+                let inside_bottom = inside.y + inside.height;
+                let bottom_y = inside_bottom + band(bottom);
+                for (edge, band_top, is_bottom) in
+                    [(top, top_y, false), (bottom, inside_bottom, true)]
+                {
+                    if let Some(edge) = edge {
+                        horiz_candidates.push(HorizCandidate {
+                            start: left_x,
+                            end: right_x,
+                            boundary_y: band_top,
+                            edge,
+                            band_top,
+                            flip_compound: is_bottom,
+                        });
+                    }
+                }
+                for (edge, center_x, is_right) in [(left, left_x, false), (right, right_x, true)] {
+                    if let Some(edge) = edge {
+                        vert_candidates.push(VertCandidate {
+                            start: top_y,
+                            end: bottom_y,
+                            edge,
+                            center_x,
+                            flip_compound: is_right,
+                        });
+                    }
+                }
+            }
+            // The table's own border goes around all of its rows on the page.
+            let outer = |get: fn(&rdocx_oxml::table::CT_TblBorders) -> Option<&CT_BorderEdge>| {
+                parse(effective_table_borders.and_then(get))
+            };
+            if row_position == 0
+                && placed.draw_top_border
+                && let Some(edge) = outer(|borders| borders.top.as_ref())
+            {
+                horiz_candidates.push(HorizCandidate {
+                    start: row_left,
+                    end: cell_x,
+                    boundary_y: row_y,
+                    edge,
+                    band_top: row_y,
+                    flip_compound: false,
+                });
+            }
+            if row_position + 1 == rows.len()
+                && placed.draw_bottom_border
+                && let Some(edge) = outer(|borders| borders.bottom.as_ref())
+            {
+                horiz_candidates.push(HorizCandidate {
+                    start: row_left,
+                    end: cell_x,
+                    boundary_y: row_bottom,
+                    edge,
+                    band_top: row_bottom - table_bottom_band(row),
+                    flip_compound: true,
+                });
+            }
+            for (edge, center_x, is_right) in [
+                (outer(|borders| borders.left.as_ref()), row_left, false),
+                (outer(|borders| borders.right.as_ref()), cell_x, true),
+            ] {
+                if let Some(edge) = edge {
+                    vert_candidates.push(VertCandidate {
+                        start: row_y,
+                        end: row_bottom,
+                        edge,
+                        center_x,
+                        flip_compound: is_right,
+                    });
+                }
+            }
+            continue;
+        }
 
         for visual_idx in 0..num_cells {
             let cell_idx = if bidi {
@@ -17860,10 +18125,19 @@ fn emit_chunk_table_borders(
                 cell_x += cell.width;
                 continue;
             }
-            let x = cell_x;
-            let y = placed.row_y;
-            let w = cell.width;
-            let h = cell.merged_height;
+            let extent = Rect {
+                x: cell_x,
+                y: placed.row_y,
+                width: cell.width,
+                height: cell.merged_height,
+            };
+            let Rect {
+                x,
+                y,
+                width: w,
+                height: h,
+            } = spaced_cell_box(rows, placed, cell_idx, extent, table_borders, bidi)
+                .map_or(extent, |(_, inside)| inside);
             if let Some(edge) = cell
                 .diagonal_tl2br
                 .as_ref()
@@ -21759,6 +22033,7 @@ mod tests {
             offset_left: 0.0,
             table_borders: None,
             legacy_three_line_split: false,
+            cell_spacing: None,
         };
         let mut elements = Vec::new();
         {
@@ -23913,6 +24188,7 @@ mod tests {
                 offset_left: 0.0,
                 table_borders: None,
                 legacy_three_line_split: false,
+                cell_spacing: None,
             }],
             header_row_indices: Vec::new(),
             all_live_header_indices: Vec::new(),
@@ -25053,6 +25329,7 @@ mod tests {
                         offset_left: 0.0,
                         table_borders: None,
                         legacy_three_line_split: false,
+                        cell_spacing: None,
                     },
                     TableRow {
                         structure_id: None,
@@ -25065,6 +25342,7 @@ mod tests {
                         offset_left: 0.0,
                         table_borders: None,
                         legacy_three_line_split: false,
+                        cell_spacing: None,
                     },
                 ],
                 header_row_indices: Vec::new(),
@@ -25152,6 +25430,7 @@ mod tests {
                     offset_left: 0.0,
                     table_borders: None,
                     legacy_three_line_split: false,
+                    cell_spacing: None,
                 }],
                 header_row_indices: Vec::new(),
                 all_live_header_indices: Vec::new(),
@@ -25948,6 +26227,7 @@ mod tests {
                     offset_left: 0.0,
                     table_borders: None,
                     legacy_three_line_split: false,
+                    cell_spacing: None,
                 },
                 TableRow {
                     structure_id: None,
@@ -25972,6 +26252,7 @@ mod tests {
                     offset_left: 0.0,
                     table_borders: None,
                     legacy_three_line_split: false,
+                    cell_spacing: None,
                 },
             ],
             header_row_indices: vec![0],
@@ -27517,6 +27798,7 @@ mod tests {
                 offset_left: 0.0,
                 table_borders: None,
                 legacy_three_line_split,
+                cell_spacing: None,
             }
         };
 
@@ -35844,6 +36126,7 @@ mod tests {
             offset_left: 0.0,
             table_borders: None,
             legacy_three_line_split: false,
+            cell_spacing: None,
         };
 
         // Case 1: Header row (60pt) + 3 body rows (15pt each) starting near bottom of a page

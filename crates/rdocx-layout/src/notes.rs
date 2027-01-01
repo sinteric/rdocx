@@ -408,7 +408,7 @@ impl NoteRegistry {
                         } else {
                             num_state.note_label(note_ref)
                         };
-                        let Some(marker) = shape_marker(&marker_text, fm)? else {
+                        let Some((marker, marker_rise)) = shape_marker(&marker_text, fm)? else {
                             continue;
                         };
 
@@ -416,7 +416,7 @@ impl NoteRegistry {
                             layout: NoteLayout {
                                 marker,
                                 draw_marker: false,
-                                marker_rise: NOTE_FONT_SIZE * 0.33,
+                                marker_rise,
                                 lines,
                                 line_gap_before,
                                 revision_ranges,
@@ -570,49 +570,53 @@ pub(crate) fn run_note_events(run: &rdocx_oxml::text::CT_R) -> Result<Vec<(usize
     Ok(events)
 }
 
-/// Shape a note's number as the superscript marker drawn beside it.
-fn shape_marker(text: &str, fm: &mut FontManager) -> Result<Option<TextSegment>> {
+/// Shape a note's number as the superscript marker drawn beside it, with its
+/// rise.
+fn shape_marker(text: &str, fm: &mut FontManager) -> Result<Option<(TextSegment, f64)>> {
     let text = text.to_owned();
-    let size = NOTE_FONT_SIZE * 0.58;
 
     let Ok(font_id) = fm.resolve_font(Some("serif"), false, false) else {
         return Ok(None);
     };
+    let (size, rise) = fm.word_script_placement(font_id, NOTE_FONT_SIZE, true)?;
     let Ok(shaped) = fm.shape_text(font_id, &text, size) else {
         return Ok(None);
     };
     let metrics = fm.metrics(font_id, size)?;
 
-    Ok(Some(TextSegment {
-        text,
-        direction: oxml_layout::TextDirection::Auto,
-        source: None,
-        font_id,
-        font_size: size,
-        glyph_ids: shaped.glyph_ids,
-        advances: shaped.advances,
-        width: shaped.width,
-        ascent: metrics.ascent,
-        descent: metrics.descent,
-        line_gap: 0.0,
-        color: Color::BLACK,
-        bold: false,
-        italic: false,
-        underline: None,
-        underline_color: None,
-        strike: false,
-        dstrike: false,
-        highlight: None,
-        char_border: None,
-        horizontal_scale: None,
-        baseline_offset: 0.0,
-        hyperlink_url: None,
-        field_kind: None,
-        field_source: None,
-        note_mark: false,
-        note: None,
-        note_reference_source: None,
-    }))
+    Ok(Some((
+        TextSegment {
+            text,
+            direction: oxml_layout::TextDirection::Auto,
+            source: None,
+            font_id,
+            font_size: size,
+            glyph_ids: shaped.glyph_ids,
+            advances: shaped.advances,
+            width: shaped.width,
+            ascent: metrics.ascent,
+            descent: metrics.descent,
+            line_gap: 0.0,
+            color: Color::BLACK,
+            bold: false,
+            italic: false,
+            underline: None,
+            underline_color: None,
+            strike: false,
+            dstrike: false,
+            highlight: None,
+            char_border: None,
+            horizontal_scale: None,
+            baseline_offset: 0.0,
+            hyperlink_url: None,
+            field_kind: None,
+            field_source: None,
+            note_mark: false,
+            note: None,
+            note_reference_source: None,
+        },
+        rise,
+    )))
 }
 
 #[cfg(test)]

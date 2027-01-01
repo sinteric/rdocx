@@ -414,6 +414,83 @@ pub struct TableRow {
     /// absent) allows a 3-line `widowControl` cell paragraph to split `2 + 1`
     /// when two lines fit on the current page.
     pub legacy_three_line_split: bool,
+    /// Where the row's cells draw boxes of their own, or `None` when they
+    /// share their borders because neither the table nor the row sets
+    /// `w:tblCellSpacing`.
+    pub cell_spacing: Option<RowCellSpacing>,
+}
+
+/// How a row with `w:tblCellSpacing` places the boxes of its cells.
+///
+/// A box is the area inside the cell's own border. The border is drawn around
+/// it, and the gap to the next box or to the table's edge lies outside that.
+/// The cell margins already hold every inset given here, so content is placed
+/// the same way with and without a gap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowCellSpacing {
+    /// The gap in points on each side of a box. Two boxes stand twice this
+    /// apart, and so do a box and the table's edge.
+    pub gap: f64,
+    /// Points from the row's top, below its border band, to the boxes.
+    pub inset_top: f64,
+    /// Points from the boxes to the row's bottom, above its border band.
+    pub inset_bottom: f64,
+    /// The table's own `w:shd`, which fills only what the boxes leave free.
+    pub shading: Option<Color>,
+}
+
+impl RowCellSpacing {
+    /// The spacing of a row, its vertical insets still to be set, or `None`
+    /// when its cells share their borders. A row without a gap in a table that
+    /// has one still gives each cell a box of its own, and the boxes touch.
+    fn new(row_gap: f64, table_gap: Option<f64>, shading: Option<Color>) -> Option<Self> {
+        (row_gap.max(table_gap.unwrap_or(0.0)) > 0.0).then_some(Self {
+            gap: row_gap,
+            inset_top: 0.0,
+            inset_bottom: 0.0,
+            shading,
+        })
+    }
+
+    /// The cell's own border at each side and the left and right insets of its
+    /// box, for a cell at the given ends of its row.
+    pub(crate) fn cell_box<'a>(
+        &self,
+        cell_borders: Option<&'a CT_TblBorders>,
+        table_borders: Option<&'a CT_TblBorders>,
+        left_is_outer: bool,
+        right_is_outer: bool,
+    ) -> CellBox<'a> {
+        let inside_h = table_borders.and_then(|borders| borders.inside_h.as_ref());
+        let inside_v = table_borders.and_then(|borders| borders.inside_v.as_ref());
+        let own = |get: fn(&CT_TblBorders) -> Option<&CT_BorderEdge>, inside| {
+            resolved_cell_edge(cell_borders.and_then(get), inside)
+        };
+        let left = own(|borders| borders.left.as_ref(), inside_v);
+        let right = own(|borders| borders.right.as_ref(), inside_v);
+        let inset = |is_outer: bool, edge: Option<&CT_BorderEdge>| {
+            let gap = if is_outer { self.gap * 2.0 } else { self.gap };
+            gap + edge.map_or(0.0, border_band)
+        };
+        CellBox {
+            inset_left: inset(left_is_outer, left),
+            inset_right: inset(right_is_outer, right),
+            top: own(|borders| borders.top.as_ref(), inside_h),
+            bottom: own(|borders| borders.bottom.as_ref(), inside_h),
+            left,
+            right,
+        }
+    }
+}
+
+/// The box of one cell in a row with `w:tblCellSpacing`.
+pub(crate) struct CellBox<'a> {
+    pub inset_left: f64,
+    pub inset_right: f64,
+    pub top: Option<&'a CT_BorderEdge>,
+    pub bottom: Option<&'a CT_BorderEdge>,
+    pub left: Option<&'a CT_BorderEdge>,
+    pub right: Option<&'a CT_BorderEdge>,
 }
 
 /// One source-ordered block inside a table cell.
@@ -753,8 +830,8 @@ fn layout_table_inner(
     // is dropped below. Autofit engages against what the author declared, a
     // direct `dxa` `w:tblW` defers to the declared grid, and a direct `pct`
     // `w:tblW` scales the grid proportionally to the declared percentage width.
-    let authored_width_type = resolved_properties
-        .width
+    let authored_width = resolved_properties.width.clone();
+    let authored_width_type = authored_width
         .as_ref()
         .map(|width| width.width_type.clone());
     if direct_non_pct_width {
@@ -811,14 +888,25 @@ fn layout_table_inner(
         main_story,
     )? {
         Some(widths) => widths,
-        None => compute_column_widths(
-            tbl.grid.as_ref(),
-            available_width,
-            tbl,
-            &source_rows,
-            authored_width_type.as_deref(),
-            input.revision_view,
-        ),
+        None => {
+            let grid_widths = compute_column_widths(
+                tbl.grid.as_ref(),
+                available_width,
+                tbl,
+                &source_rows,
+                authored_width_type.as_deref(),
+                input.revision_view,
+            );
+            spaced_column_widths(
+                tbl,
+                &source_rows,
+                authored_width.as_ref(),
+                available_width,
+                grid_widths.len(),
+                input.revision_view,
+            )
+            .unwrap_or(grid_widths)
+        }
     };
     let table_width: f64 = col_widths.iter().sum();
 
@@ -886,6 +974,12 @@ fn layout_table_inner(
                 .unwrap_or(0.0)
                 .max(0.0)
         });
+
+    let table_shading = tbl
+        .properties
+        .as_ref()
+        .and_then(|properties| properties.shading.as_ref())
+        .and_then(|shading| crate::engine::resolve_shading_color(shading, input.theme.as_ref()));
 
     #[derive(Clone, Copy)]
     enum RawVMergeState {
@@ -1054,6 +1148,9 @@ fn layout_table_inner(
             })
             .or(table_cell_spacing)
             .unwrap_or(0.0);
+        let mut cell_spacing =
+            RowCellSpacing::new(row_cell_spacing, table_cell_spacing, table_shading);
+        let mut box_bands = Vec::new();
 
         // Omitted edge columns move the row's own origin. The table origin,
         // the table width and every other row stay where they are.
@@ -1177,16 +1274,26 @@ fn layout_table_inner(
             } else {
                 is_last_col
             };
-            let left_spacing = if left_is_outer {
-                row_cell_spacing * 2.0
-            } else {
-                row_cell_spacing
-            };
-            let right_spacing = if right_is_outer {
-                row_cell_spacing * 2.0
-            } else {
-                row_cell_spacing
-            };
+            let cell_box = cell_spacing.map(|spacing| {
+                spacing.cell_box(
+                    cell_borders.as_ref(),
+                    row_table_borders.as_ref().or(table_borders.as_ref()),
+                    left_is_outer,
+                    right_is_outer,
+                )
+            });
+            let (left_spacing, right_spacing) = cell_box.as_ref().map_or((0.0, 0.0), |cell_box| {
+                (cell_box.inset_left, cell_box.inset_right)
+            });
+            box_bands.push(cell_box.as_ref().map_or((0.0, 0.0), |cell_box| {
+                (
+                    cell_box
+                        .top
+                        .filter(|_| !is_vmerge_continue)
+                        .map_or(0.0, border_band),
+                    cell_box.bottom.map_or(0.0, border_band),
+                )
+            }));
             let top_spacing = if row_idx == 0 {
                 row_cell_spacing * 2.0
             } else {
@@ -1350,6 +1457,24 @@ fn layout_table_inner(
             col_index = col_index.saturating_add(span_usize);
         }
 
+        // The boxes of one row start and end on the same lines, so the widest
+        // border above them and the widest below set the insets of them all.
+        if let Some(spacing) = cell_spacing.as_mut() {
+            let band_top = box_bands.iter().map(|bands| bands.0).fold(0.0, f64::max);
+            let band_bottom = box_bands.iter().map(|bands| bands.1).fold(0.0, f64::max);
+            let outer = |is_outer: bool| if is_outer { 2.0 } else { 1.0 };
+            spacing.inset_top = spacing.gap * outer(row_idx == 0) + band_top;
+            spacing.inset_bottom = spacing.gap * outer(row_idx + 1 == num_rows) + band_bottom;
+            for cell in cells.iter_mut().filter(|cell| !cell.is_vmerge_continue) {
+                cell.margin_top += band_top;
+                cell.margin_bottom += band_bottom;
+                if cell.rotation.is_none() {
+                    cell.height += band_top + band_bottom;
+                    cell.merged_height = cell.height;
+                }
+            }
+        }
+
         // Word aligns top-aligned (and bottom-aligned) upright cells across a
         // row to the row's largest top and bottom cell margins when only some
         // cells specify `w:tcMar`. `starts_vmerge` cells share the row's top
@@ -1408,14 +1533,20 @@ fn layout_table_inner(
         } else {
             specified_height
         };
+        // An exact height reaches from the row's top to the bottom of the boxes.
         let row_height = if exact {
-            specified_height
+            specified_height + cell_spacing.map_or(0.0, |spacing| spacing.inset_bottom)
         } else {
             max_cell_height.max(min_row_height)
         };
         content_row_heights.push(max_cell_height);
         min_row_heights.push(min_row_height);
-        row_v_margins.push(max_vertical_margins);
+        // The margins of a box lie inside its border, so they take in no band.
+        row_v_margins.push(if cell_spacing.is_some() {
+            0.0
+        } else {
+            max_vertical_margins
+        });
 
         let keep_with_next = !is_header
             && cells
@@ -1435,6 +1566,7 @@ fn layout_table_inner(
             offset_left,
             table_borders: row_table_borders,
             legacy_three_line_split: input.legacy_table_positioning,
+            cell_spacing,
         });
         let row_has_tracked_revision = word_row_bars
             && (table_has_tracked_revision
@@ -1772,7 +1904,8 @@ pub(crate) fn border_band(edge: &CT_BorderEdge) -> f64 {
 /// The band between two rows is the widest edge that meets there, from the
 /// bottom edges of the row above and the top edges of the row below, so a
 /// border the two rows share counts once. A vertical merge has no edge where
-/// it continues into the next row.
+/// it continues into the next row. A row with `w:tblCellSpacing` draws its
+/// cell borders around its own boxes, so it adds only the table's outer edges.
 fn border_bands(rows: &[TableRow], table_borders: Option<&CT_TblBorders>) -> Vec<f64> {
     let mut bands = vec![0.0f64; rows.len() + 1];
     for (row_index, row) in rows.iter().enumerate() {
@@ -1793,6 +1926,18 @@ fn border_bands(rows: &[TableRow], table_borders: Option<&CT_TblBorders>) -> Vec
                 borders.inside_h.as_ref()
             }
         });
+        if row.cell_spacing.is_some() {
+            let outer = |edge: Option<&CT_BorderEdge>| {
+                resolved_cell_edge(None, edge).map_or(0.0, border_band)
+            };
+            if first_row {
+                bands[row_index] = bands[row_index].max(outer(table_top));
+            }
+            if last_row {
+                bands[row_index + 1] = bands[row_index + 1].max(outer(table_bottom));
+            }
+            continue;
+        }
         for cell in &row.cells {
             let cell_borders = cell.borders.as_ref();
             if !cell.is_vmerge_continue
@@ -2359,6 +2504,11 @@ fn autofit_column_widths(
             })
             .or(table_cell_spacing)
             .unwrap_or(0.0);
+        let cell_spacing = RowCellSpacing::new(row_cell_spacing, table_cell_spacing, None);
+        let mut row_borders = properties.and_then(|properties| properties.borders.clone());
+        if let Some(borders) = row_tbl_pr_ex.as_ref().and_then(|ex| ex.borders.as_ref()) {
+            overlay_borders(&mut row_borders, borders);
+        }
         let first_col = (row_properties.grid_before.unwrap_or(0) as usize).min(column_count);
         let last_col_end = column_count.saturating_sub(
             (row_properties.grid_after.unwrap_or(0) as usize)
@@ -2374,18 +2524,8 @@ fn autofit_column_widths(
             }
             // Match the final pass's direct, edgewise cell overlay. A missing
             // edge inherits row `w:tblPrEx` then the table, while an explicit
-            // zero remains zero. Cell spacing applies `w` to interior edges
-            // (`2 * w` between adjacent cells) and `2 * w` to outer table edges.
-            let left_spacing = if col_index == first_col {
-                row_cell_spacing * 2.0
-            } else {
-                row_cell_spacing
-            };
-            let right_spacing = if end >= last_col_end {
-                row_cell_spacing * 2.0
-            } else {
-                row_cell_spacing
-            };
+            // zero remains zero. With cell spacing the insets of the cell's own
+            // box, its gaps and its borders, come on top.
             let style_cell = resolve_table_style_cell(
                 tbl,
                 styles,
@@ -2396,6 +2536,19 @@ fn autofit_column_widths(
                 &cell_conditional_selectors(row, cell),
                 row_look_override,
             );
+            let box_insets = cell_spacing.map_or(0.0, |spacing| {
+                let mut cell_borders = style_cell.borders.clone();
+                if let Some(direct) = cell.properties.as_ref().and_then(|p| p.borders.as_ref()) {
+                    overlay_borders(&mut cell_borders, direct);
+                }
+                let cell_box = spacing.cell_box(
+                    cell_borders.as_ref(),
+                    row_borders.as_ref(),
+                    col_index == first_col,
+                    end >= last_col_end,
+                );
+                cell_box.inset_left + cell_box.inset_right
+            });
             let own_margin = cell
                 .properties
                 .as_ref()
@@ -2415,8 +2568,7 @@ fn autofit_column_widths(
                     .or_else(|| style_margin.and_then(|margin| margin.right))
                     .or_else(|| default_cell_margin.and_then(|margin| margin.right))
                     .map_or(0.0, |value| value.to_pt())
-                + left_spacing
-                + right_spacing;
+                + box_insets;
             let (minimum, mut maximum) = match declared_nested_grid_width(cell) {
                 // Laying a nested table out at two trial widths would make it
                 // autofit twice as well, so a table nested `n` deep would cost
@@ -2509,6 +2661,9 @@ fn autofit_column_widths(
                 }
             };
             maximum = maximum.max(minimum);
+            let outer = usize::from(col_index == first_col) + usize::from(end >= last_col_end);
+            let gaps = cell_spacing.map_or(0.0, |spacing| spacing.gap * (2 + outer) as f64);
+            // The preferred width of a cell with a box of its own is the box's.
             // A cell's own preferred width sets its target maximum (whether
             // narrower or wider than unwrapped content), never below what the
             // content needs to render its longest unbreakable word.
@@ -2518,7 +2673,7 @@ fn autofit_column_widths(
                     .and_then(|properties| properties.width.as_ref()),
                 available_width,
             ) {
-                maximum = preferred.max(minimum);
+                maximum = (preferred + gaps).max(minimum);
             }
             if end - col_index == 1 {
                 minima[col_index] = minima[col_index].max(minimum);
@@ -3169,6 +3324,89 @@ fn compute_column_widths(
             vec![target_width / num_cols as f64; num_cols]
         }
     }
+}
+
+/// Column widths of a table with `w:tblCellSpacing` whose cells give their own
+/// widths, or `None` to keep the widths of the grid.
+///
+/// A `w:tcW` is then the width of the cell's box, and the gaps come on top: a
+/// column takes its box and the gap on each side, and the two outer columns one
+/// gap more. An authored table width is the width of all of it, so the boxes
+/// share what the gaps leave, each giving up or gaining in proportion to what
+/// it has above its margins and borders. Without one the table grows by its
+/// gaps, unless they would take it past the page, where Word has fitted it
+/// before and left the result in the grid.
+fn spaced_column_widths(
+    table: &CT_Tbl,
+    rows: &[(&CT_Row, Vec<usize>)],
+    authored_width: Option<&CT_TblWidth>,
+    available_width: f64,
+    column_count: usize,
+    revision_view: RevisionView,
+) -> Option<Vec<f64>> {
+    let properties = table.properties.as_ref()?;
+    let gap = table_width_to_pt(properties.cell_spacing.as_ref(), available_width)
+        .filter(|gap| *gap > 0.0)?;
+    let mut boxes = vec![None; column_count];
+    for (row, row_path) in rows {
+        let mut column = row
+            .properties
+            .as_ref()
+            .and_then(|properties| properties.grid_before)
+            .unwrap_or(0) as usize;
+        for (cell, _, span) in projected_row_cells(row, row_path, revision_view) {
+            let Some(span) = span else { continue };
+            if span <= 1
+                && let Some(slot) = boxes.get_mut(column)
+                && slot.is_none()
+            {
+                *slot = cell
+                    .properties
+                    .as_ref()
+                    .and_then(|properties| properties.width.as_ref())
+                    .filter(|width| width.width_type == "dxa" && width.w > 0)
+                    .map(|width| width.w as f64 / 20.0);
+            }
+            column = column.saturating_add(span.max(1) as usize);
+        }
+    }
+    let boxes: Vec<f64> = boxes.into_iter().collect::<Option<_>>()?;
+    let total: f64 = boxes.iter().sum();
+    let gaps = gap * 2.0 * (column_count + 1) as f64;
+    let target = match table_width_to_pt(authored_width, available_width).filter(|w| *w > 0.0) {
+        Some(width) => width,
+        None if total + gaps <= available_width
+            || properties.layout.as_deref() == Some("fixed") =>
+        {
+            total + gaps
+        }
+        None => return None,
+    };
+    let margins = properties.cell_margin.as_ref().map_or(0.0, |margin| {
+        margin.left.map_or(0.0, |left| left.to_pt())
+            + margin.right.map_or(0.0, |right| right.to_pt())
+    });
+    let border = properties
+        .borders
+        .as_ref()
+        .and_then(|borders| resolved_cell_edge(None, borders.inside_v.as_ref()))
+        .map_or(0.0, border_band);
+    let floor = margins + border * 2.0;
+    let flexible: f64 = boxes.iter().map(|width| (width - floor).max(0.0)).sum();
+    let change = target - gaps - total;
+    if flexible <= 0.0 || flexible + change <= 0.0 {
+        return None;
+    }
+    Some(
+        boxes
+            .iter()
+            .enumerate()
+            .map(|(column, width)| {
+                let outer = usize::from(column == 0) + usize::from(column + 1 == column_count);
+                width + (width - floor).max(0.0) * change / flexible + gap * (2 + outer) as f64
+            })
+            .collect(),
+    )
 }
 
 /// Resolve a cell's effective vertical-merge state for `view`, consulting direct
@@ -6523,9 +6761,13 @@ mod tests {
         };
         let block = layout_with_styles(tbl, 400.0, &styles);
         // Row 0 has tblPrEx all-none borders EXCEPT cell 1's direct top border (sz=8 = 1pt),
-        // proving direct tcBorders survives tblPrEx all-none in band calculation,
-        // while row 1 inherits the 2pt (sz=16) table bottom border band.
-        assert!((block.rows[0].cells[0].border_band_top - 1.0).abs() < 1e-6);
+        // proving direct tcBorders survives tblPrEx all-none. It belongs to the
+        // cell's own box, so it adds to the two 6pt gaps above the boxes and not
+        // to the table's top edge. Row 1 inherits the 2pt (sz=16) table bottom
+        // border band.
+        assert!((block.rows[0].cells[0].border_band_top - 0.0).abs() < 1e-6);
+        let spacing = block.rows[0].cell_spacing.unwrap();
+        assert!((spacing.inset_top - 13.0).abs() < 1e-6);
         assert!((block.rows[1].cells[0].border_band_bottom - 2.0).abs() < 1e-6);
         assert!(block.rows[0].table_borders.is_some());
         assert!(block.rows[1].table_borders.is_none());
@@ -6544,10 +6786,11 @@ mod tests {
         // Per ECMA-376 section 17.4.45:
         // Row 0 left cell margin (outer edge) = 240 twips (12pt) + 2 * tblPrEx spacing (120 twips = 6pt) = 24pt.
         // Row 0 right cell margin (interior edge) = table 100 twips (5pt) + 1 * 6pt = 11pt.
-        // Row 1 inherits table cell spacing (40 twips = 2pt): outer left = 5 + 2 * 2 = 9pt.
+        // Row 1 inherits table cell spacing (40 twips = 2pt) and the 2pt insideV
+        // border of its own box: outer left = 5 + 2 * 2 + 2 = 11pt.
         assert!((block.rows[0].cells[0].margin_left - 24.0).abs() < 1e-6);
         assert!((block.rows[0].cells[0].margin_right - 11.0).abs() < 1e-6);
-        assert!((block.rows[1].cells[0].margin_left - 9.0).abs() < 1e-6);
+        assert!((block.rows[1].cells[0].margin_left - 11.0).abs() < 1e-6);
         // Row 0 jc=center centers 200pt table in 400pt available width -> offset_left=100pt.
         assert!((block.rows[0].offset_left - 100.0).abs() < 1e-6);
         // Row 1 tblInd=400 twips (20pt) shifts start-aligned row right by 20pt.
@@ -6856,18 +7099,20 @@ mod tests {
 
         // Explicit tcW preferred widths (120pt, 55pt, 55pt) must be honored even
         // though the cell text ("Kraj", "Od", "Do") is much narrower than tcW.
+        // They are the widths of the cells' own boxes, as measured in Word
+        // 16.118, so each column adds 2.5pt a side and the outer ones 2.5pt more.
         assert!(
-            (block.col_widths[0] - 120.0).abs() < 0.1,
+            (block.col_widths[0] - 127.5).abs() < 0.1,
             "got {:?}",
             block.col_widths
         );
         assert!(
-            (block.col_widths[1] - 55.0).abs() < 0.1,
+            (block.col_widths[1] - 60.0).abs() < 0.1,
             "got {:?}",
             block.col_widths
         );
         assert!(
-            (block.col_widths[2] - 55.0).abs() < 0.1,
+            (block.col_widths[2] - 62.5).abs() < 0.1,
             "got {:?}",
             block.col_widths
         );
@@ -6973,6 +7218,117 @@ mod tests {
         assert!(
             edge_block.col_widths[2] > 10.0 && edge_block.col_widths[3] > edge_block.col_widths[0]
         );
+    }
+
+    /// A table of two rows with `w:tblCellSpacing` of 5pt and borders of 1pt,
+    /// in the form of the document measured in Word 16.118 for macOS.
+    fn spaced_table(width: &str, columns: [i32; 3], row_properties: &str) -> CT_Tbl {
+        let edges = ["top", "left", "bottom", "right", "insideH", "insideV"]
+            .map(|edge| format!(r#"<w:{edge} w:val="single" w:sz="8" w:color="000000"/>"#))
+            .concat();
+        let grid = columns
+            .map(|width| format!(r#"<w:gridCol w:w="{width}"/>"#))
+            .concat();
+        let cells = columns
+            .map(|width| {
+                format!(
+                    r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc>"#
+                )
+            })
+            .concat();
+        let row = format!("<w:tr><w:trPr>{row_properties}</w:trPr>{cells}</w:tr>");
+        let xml = format!(
+            r#"<w:document xmlns:w="{}"><w:body><w:tbl><w:tblPr>{width}<w:tblCellSpacing w:w="100" w:type="dxa"/><w:tblBorders>{edges}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{row}{row}</w:tbl></w:body></w:document>"#,
+            rdocx_oxml::namespace::W_NS
+        );
+        let document = rdocx_oxml::document::CT_Document::from_xml(xml.as_bytes()).unwrap();
+        let rdocx_oxml::document::BodyContent::Table(table) = document.body.content[0].as_ref()
+        else {
+            panic!("expected a table");
+        };
+        CT_Tbl::clone(table)
+    }
+
+    fn assert_widths(block: &TableBlock, expected: [f64; 3]) {
+        assert!(
+            block
+                .col_widths
+                .iter()
+                .zip(expected)
+                .all(|(width, expected)| (width - expected).abs() < 0.15),
+            "{:?} instead of {expected:?}",
+            block.col_widths
+        );
+    }
+
+    #[test]
+    fn cell_widths_are_the_boxes_and_the_gaps_come_on_top() {
+        let auto = r#"<w:tblW w:w="0" w:type="auto"/>"#;
+        let block = layout_with_defaults(&spaced_table(auto, [1200, 2000, 2800], ""), 468.0);
+        assert_widths(&block, [75.0, 110.0, 155.0]);
+        assert!((block.table_width - 340.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_authored_width_holds_the_gaps_and_the_boxes_share_the_rest() {
+        let fixed = r#"<w:tblW w:w="6000" w:type="dxa"/>"#;
+        let block = layout_with_defaults(&spaced_table(fixed, [2000, 2000, 2000], ""), 468.0);
+        assert_widths(&block, [101.67, 96.67, 101.67]);
+        // Word takes the least from the narrowest column: 52.8, 86.6 and 120.5.
+        let block = layout_with_defaults(&spaced_table(fixed, [1200, 2000, 2800], ""), 468.0);
+        assert_widths(&block, [67.8, 96.6, 135.6]);
+        assert!((block.table_width - 300.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_spaced_row_holds_its_gaps_and_the_borders_of_its_boxes() {
+        let fixed = r#"<w:tblW w:w="6000" w:type="dxa"/>"#;
+        let block = layout_with_defaults(&spaced_table(fixed, [2000, 2000, 2000], ""), 468.0);
+        let [first, last] = &block.rows[..] else {
+            panic!("expected two rows");
+        };
+        let spacing = first.cell_spacing.unwrap();
+        assert!((spacing.inset_top - 11.0).abs() < 1e-6);
+        assert!((spacing.inset_bottom - 6.0).abs() < 1e-6);
+        assert!((first.cells[0].border_band_top - 1.0).abs() < 1e-6);
+        assert!((first.cells[0].border_band_bottom - 0.0).abs() < 1e-6);
+        assert!((first.cells[0].margin_left - 16.0).abs() < 1e-6);
+        assert!((first.cells[0].margin_right - 11.0).abs() < 1e-6);
+        let spacing = last.cell_spacing.unwrap();
+        assert!((spacing.inset_top - 6.0).abs() < 1e-6);
+        assert!((spacing.inset_bottom - 11.0).abs() < 1e-6);
+        assert!((last.cells[0].border_band_bottom - 1.0).abs() < 1e-6);
+        assert!((first.height - last.height).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_exact_height_ends_with_the_boxes_and_a_least_height_is_theirs() {
+        let fixed = r#"<w:tblW w:w="6000" w:type="dxa"/>"#;
+        let boxes = |rule: &str| {
+            let height = format!(r#"<w:trHeight w:val="600" w:hRule="{rule}"/>"#);
+            layout_with_defaults(&spaced_table(fixed, [2000, 2000, 2000], &height), 468.0)
+                .rows
+                .iter()
+                .map(|row| {
+                    let spacing = row.cell_spacing.unwrap();
+                    row.height
+                        - row.cells[0].border_band_top
+                        - row.cells[0].border_band_bottom
+                        - spacing.inset_top
+                        - spacing.inset_bottom
+                })
+                .collect::<Vec<_>>()
+        };
+        for (rule, expected) in [("exact", [18.0, 24.0]), ("atLeast", [30.0, 30.0])] {
+            let heights = boxes(rule);
+            assert!(
+                heights
+                    .iter()
+                    .zip(expected)
+                    .all(|(height, expected)| (height - expected).abs() < 1e-6),
+                "{rule}: {heights:?} instead of {expected:?}"
+            );
+        }
     }
 
     #[test]
