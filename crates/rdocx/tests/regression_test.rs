@@ -44964,20 +44964,21 @@ mod f266a_script_and_font_slot_regressions {
     /// it through layout, so dropping `font_hint` at the production call
     /// sites would otherwise leave the suite green.
     ///
-    /// The run is punctuation only, because the two faces have to share a
-    /// repertoire for the hint to be the thing that decides. Noto Sans SC and
-    /// Noto Sans JP both approve ASCII comma and space, per their
-    /// `SUBSET-*.md` records, and comma is in Word's ambiguous set, so
-    /// coverage fallback cannot move either answer.
+    /// The two faces have to share a repertoire for the hint to be the thing
+    /// that decides. Liberation Serif and Carlito both draw the em dash, which
+    /// is in Word's ambiguous set, and the comma, which Word keeps in
+    /// `w:ascii` whatever the hint says, so coverage fallback cannot move
+    /// either answer.
     #[test]
     fn a_font_hint_reaches_the_rendered_font_family() {
-        let resolved_family = |hint: Option<&str>| {
+        let resolved_family = |text: &str, hint: Option<&str>| {
             let mut document = Document::new();
             {
                 let mut paragraph = document.add_paragraph("");
-                let mut run = paragraph.add_run(", , ,");
-                run.set_slot_font(RunFontSlot::Ascii, Some("Noto Sans SC"));
-                run.set_slot_font(RunFontSlot::EastAsia, Some("Noto Sans JP"));
+                let mut run = paragraph.add_run(text);
+                run.set_slot_font(RunFontSlot::Ascii, Some("Liberation Serif"));
+                run.set_slot_font(RunFontSlot::HighAnsi, Some("Liberation Serif"));
+                run.set_slot_font(RunFontSlot::EastAsia, Some("Carlito"));
                 run.set_font_hint(hint);
             }
             let result = document
@@ -45001,14 +45002,19 @@ mod f266a_script_and_font_slot_regressions {
         };
 
         assert_eq!(
-            resolved_family(None),
-            "Noto Sans SC",
-            "an unhinted ambiguous run keeps w:ascii"
+            resolved_family("\u{2014}\u{2014}", None),
+            "Liberation Serif",
+            "an unhinted ambiguous run keeps w:hAnsi"
         );
         assert_eq!(
-            resolved_family(Some("eastAsia")),
-            "Noto Sans JP",
+            resolved_family("\u{2014}\u{2014}", Some("eastAsia")),
+            "Carlito",
             "an eastAsia hint moves an ambiguous run to w:eastAsia"
+        );
+        assert_eq!(
+            resolved_family(", , ,", Some("eastAsia")),
+            "Liberation Serif",
+            "no hint moves the seven-bit range out of w:ascii"
         );
     }
 

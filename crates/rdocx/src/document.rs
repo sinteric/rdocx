@@ -103821,7 +103821,8 @@ mod tests {
         assert!(recommendations.y_size > 0 && recommendations.y_offset > 0);
         assert_eq!(recommendations.x_offset, 0);
         let upm = u64::from(face.units_per_em());
-        let display_hp = 22_u64.checked_mul(recommendations.y_size as u64).unwrap() / upm;
+        let display_hp =
+            (22_u64.checked_mul(recommendations.y_size as u64).unwrap() + upm / 2) / upm;
         let rise_hp = 22_u64.checked_mul(recommendations.y_offset as u64).unwrap() / upm;
         assert!(display_hp > 0 && display_hp < 22 && rise_hp > 0 && rise_hp < 22);
         let display = display_hp as f64 / 2.0;
@@ -103946,7 +103947,7 @@ mod tests {
         assert!(
             fallback
                 .iter()
-                .all(|run| (run.font_size - 6.38).abs() < 1e-9)
+                .all(|run| (run.font_size - 7.0).abs() < 1e-9)
         );
         assert!(
             reopened
@@ -104078,16 +104079,16 @@ mod tests {
         let equal_new = Arc::new(BodyContent::clone(content));
         let mut engine = rdocx_layout::engine::Engine::new_deterministic().unwrap();
         engine.set_word_open_type_pair_permission(Some(false));
-        // The common paragraph mark can give both paths the same single-line
-        // height. Measure at the wrap boundary between their two script sizes.
+        // Every superscript takes the size its font asks for, so the role
+        // moves no wrap boundary. Its own rules keep the same height.
         let width = 29.25;
         let actual = engine
             .measure_content(&input, content, width, None)
             .unwrap();
         let independent = engine.measure_content(&input, &alias, width, None).unwrap();
-        assert_ne!(
+        assert_eq!(
             actual.0, independent.0,
-            "an aliased allocation cannot mint direct-body role"
+            "the direct-body role keeps the height of any other owner"
         );
         assert_eq!(
             engine

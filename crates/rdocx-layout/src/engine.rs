@@ -18147,12 +18147,12 @@ fn layout_paragraph_with_source_and_table(
         } else {
             ImplicitRunSizeDefault::Standard
         };
-        let mut font_size = scale_shape_font_size(word_body_font_size_for_slot(
+        let full_size = scale_shape_font_size(word_body_font_size_for_slot(
             &effective_rpr,
             slot,
             run_size_default,
         ));
-        let run_kerning = style_resolver::word_kerning_enabled_at(&effective_rpr, font_size);
+        let run_kerning = style_resolver::word_kerning_enabled_at(&effective_rpr, full_size);
         let run_ligatures = style_resolver::word_ligatures(&effective_rpr);
 
         let word_author_color = word_author_colors
@@ -18197,35 +18197,12 @@ fn layout_paragraph_with_source_and_table(
         let dstrike =
             (projected.force_strike && word_move_from) || effective_rpr.dstrike.unwrap_or(false);
 
-        // Superscript/subscript handling
-        let mut baseline_offset = 0.0;
-        if let Some(ref va) = effective_rpr.vert_align {
-            match va.as_str() {
-                "superscript" => {
-                    // Reduce font size to ~58% and raise baseline
-                    let original_size = font_size;
-                    font_size *= 0.58;
-                    baseline_offset = original_size * 0.33; // raise by 1/3 of original size
-                }
-                "subscript" => {
-                    // Reduce font size to ~58% and lower baseline
-                    let original_size = font_size;
-                    font_size *= 0.58;
-                    baseline_offset = -(original_size * 0.14); // lower
-                }
-                _ => {}
-            }
-        }
-
-        // Position offset (in half-points, positive=raise)
-        if let Some(pos) = effective_rpr.position {
-            baseline_offset += pos as f64 / 2.0; // half-points to points
-        }
-
         // Keep the primary family for run-level metrics when it covers at least
         // one non-ignorable character; uncovered characters split per span below.
         let font_id =
             fm.resolve_font_for_run_base(font_family.as_deref(), bold, italic, &run_text)?;
+        let (font_size, baseline_offset) =
+            word_script_placement(fm, font_id, full_size, &effective_rpr)?;
         let metrics = fm.metrics(font_id, font_size)?;
 
         // Stored-display expansion replaces the sole Field run with its
@@ -18670,12 +18647,31 @@ fn layout_paragraph_with_source_and_table(
                         )
                     })
                     .flatten();
-                    let coverage_spans = fm.split_run_by_font_coverage_with_east_asia(
+                    let theme_ea_lang = fm.east_asia_theme_lang();
+                    let family_ranges = word_font_family_ranges(
+                        &text,
+                        &effective_rpr,
+                        slot,
                         font_family.as_deref(),
+                        |slot, slot_text| {
+                            resolve_word_paragraph_text_family(
+                                &effective_rpr,
+                                styles,
+                                input,
+                                slot,
+                                ordinary_text.and(Some(slot_text)),
+                                slot_text,
+                                theme_ea_lang,
+                            )
+                        },
+                    );
+                    let coverage_spans = split_family_ranges_by_coverage(
+                        fm,
+                        &text,
+                        &family_ranges,
                         ea_font_family.as_deref(),
                         bold,
                         italic,
-                        &text,
                     )?;
                     let total_text_chars = text.chars().count();
                     let source_matches_text = source.is_some_and(|span| {
@@ -18684,7 +18680,7 @@ fn layout_paragraph_with_source_and_table(
                     let form_matches_text = ct_text.text.chars().count() == total_text_chars;
                     let extra = word_character_advance_pt(&effective_rpr, grid_char_space_pt);
                     let mut span_char_offset = 0usize;
-                    for (span_idx, (seg_font_id, byte_range)) in
+                    for (span_idx, (seg_font_family, seg_font_id, byte_range)) in
                         coverage_spans.into_iter().enumerate()
                     {
                         let seg_text = if byte_range.start == 0 && byte_range.end == text.len() {
@@ -18693,6 +18689,8 @@ fn layout_paragraph_with_source_and_table(
                             text[byte_range].to_owned()
                         };
                         let seg_chars = seg_text.chars().count();
+                        let (font_size, baseline_offset) =
+                            word_script_placement(fm, seg_font_id, full_size, &effective_rpr)?;
                         let seg_metrics = if seg_font_id == font_id {
                             metrics
                         } else {
@@ -18804,7 +18802,7 @@ fn layout_paragraph_with_source_and_table(
                                     WordInputOrigin::Text
                                 },
                                 requested_family: fm.copy_font_request_context(
-                                    font_family.as_deref(),
+                                    seg_font_family,
                                     &mut requested_context_bytes,
                                     &mut requested_context_entries,
                                 ),
@@ -18964,7 +18962,7 @@ fn layout_paragraph_with_source_and_table(
                             continue;
                         }
                         let segment_slot = word_font_slot_for_run(value, &segment_rpr);
-                        let mut segment_font_size =
+                        let segment_font_size =
                             scale_shape_font_size(word_body_font_size_for_slot(
                                 &segment_rpr,
                                 segment_slot,
@@ -19029,29 +19027,17 @@ fn layout_paragraph_with_source_and_table(
                             || segment_rpr.strike.unwrap_or(false);
                         let segment_dstrike = (projected.force_strike && word_move_from)
                             || segment_rpr.dstrike.unwrap_or(false);
-                        let mut segment_baseline_offset = 0.0;
-                        if let Some(vertical) = segment_rpr.vert_align.as_deref() {
-                            match vertical {
-                                "superscript" => {
-                                    let original_size = segment_font_size;
-                                    segment_font_size *= 0.58;
-                                    segment_baseline_offset = original_size * 0.33;
-                                }
-                                "subscript" => {
-                                    let original_size = segment_font_size;
-                                    segment_font_size *= 0.58;
-                                    segment_baseline_offset = -(original_size * 0.14);
-                                }
-                                _ => {}
-                            }
-                        }
-                        if let Some(position) = segment_rpr.position {
-                            segment_baseline_offset += position as f64 / 2.0;
-                        }
                         let segment_primary_font_id = fm.resolve_font(
                             segment_font_family.as_deref(),
                             segment_bold,
                             segment_italic,
+                        )?;
+                        let segment_full_size = segment_font_size;
+                        let (segment_font_size, segment_baseline_offset) = word_script_placement(
+                            fm,
+                            segment_primary_font_id,
+                            segment_full_size,
+                            &segment_rpr,
                         )?;
                         let segment_primary_metrics =
                             fm.metrics(segment_primary_font_id, segment_font_size)?;
@@ -19097,8 +19083,13 @@ fn layout_paragraph_with_source_and_table(
                                 if segment_rpr.caps == Some(true) {
                                     text = text.to_uppercase();
                                 }
+                                let family_ranges;
                                 let coverage_spans = if text.is_empty() {
-                                    vec![(segment_primary_font_id, 0..0)]
+                                    vec![(
+                                        segment_font_family.as_deref(),
+                                        segment_primary_font_id,
+                                        0..0,
+                                    )]
                                 } else if segment_field_kind.is_some() {
                                     // Dynamic fields (PAGE, NUMPAGES, SEQ) substitute their text
                                     // at pagination time; keep them as a single span so field_kind
@@ -19109,7 +19100,11 @@ fn layout_paragraph_with_source_and_table(
                                         segment_italic,
                                         &text,
                                     )?;
-                                    vec![(field_font_id, 0..text.len())]
+                                    vec![(
+                                        segment_font_family.as_deref(),
+                                        field_font_id,
+                                        0..text.len(),
+                                    )]
                                 } else {
                                     let segment_ea_font_family = (segment_slot
                                         != WordFontSlot::EastAsia
@@ -19132,23 +19127,65 @@ fn layout_paragraph_with_source_and_table(
                                         })
                                     })
                                     .flatten();
-                                    fm.split_run_by_font_coverage_with_east_asia(
-                                        segment_font_family.as_deref(),
+                                    let theme_ea_lang = fm.east_asia_theme_lang();
+                                    family_ranges =
+                                        word_font_family_ranges(
+                                            &text,
+                                            &segment_rpr,
+                                            segment_slot,
+                                            segment_font_family.as_deref(),
+                                            |slot, slot_text| {
+                                                resolve_east_asia_theme_font(
+                                                    &segment_rpr,
+                                                    input.theme.as_ref(),
+                                                    Some(&input.chart_theme),
+                                                    slot,
+                                                    theme_ea_lang,
+                                                    slot_text,
+                                                )
+                                                .or_else(|| {
+                                                    resolve_font_family(
+                                                        &segment_rpr,
+                                                        input.theme.as_ref(),
+                                                        slot,
+                                                    )
+                                                })
+                                                .or_else(|| {
+                                                    (omitted_run_defaults
+                                                        && matches!(
+                                                            slot,
+                                                            WordFontSlot::Ascii
+                                                                | WordFontSlot::HighAnsi
+                                                        ))
+                                                    .then(|| "Aptos".to_owned())
+                                                })
+                                            },
+                                        );
+                                    split_family_ranges_by_coverage(
+                                        fm,
+                                        &text,
+                                        &family_ranges,
                                         segment_ea_font_family.as_deref(),
                                         segment_bold,
                                         segment_italic,
-                                        &text,
                                     )?
                                 };
                                 let extra =
                                     word_character_advance_pt(&segment_rpr, grid_char_space_pt);
-                                for (span_font_id, byte_range) in coverage_spans {
+                                for (span_font_family, span_font_id, byte_range) in coverage_spans {
                                     let span_text =
                                         if byte_range.start == 0 && byte_range.end == text.len() {
                                             text.clone()
                                         } else {
                                             text[byte_range].to_owned()
                                         };
+                                    let (segment_font_size, segment_baseline_offset) =
+                                        word_script_placement(
+                                            fm,
+                                            span_font_id,
+                                            segment_full_size,
+                                            &segment_rpr,
+                                        )?;
                                     let span_metrics = if span_font_id == segment_primary_font_id {
                                         segment_primary_metrics
                                     } else {
@@ -19191,7 +19228,7 @@ fn layout_paragraph_with_source_and_table(
                                                 WordInputOrigin::Text
                                             },
                                             requested_family: fm.copy_font_request_context(
-                                                segment_font_family.as_deref(),
+                                                span_font_family,
                                                 &mut requested_context_bytes,
                                                 &mut requested_context_entries,
                                             ),
@@ -19274,7 +19311,8 @@ fn layout_paragraph_with_source_and_table(
                     ) {
                         (font_size, baseline_offset)
                     } else {
-                        (font_size * 0.58, font_size * 0.33 + baseline_offset)
+                        let (size, rise) = fm.word_script_placement(font_id, full_size, true)?;
+                        (size, rise + baseline_offset)
                     };
                     let shaped = fm.shape_text_with_features(
                         font_id,
@@ -27408,21 +27446,30 @@ fn word_font_slot(character: char, hint: Option<&str>) -> WordFontSlot {
         codepoint if is_east_asian(codepoint) => WordFontSlot::EastAsia,
         // The Latin letters Word draws from `w:ascii`.
         0x0041..=0x005a | 0x0061..=0x007a => WordFontSlot::Ascii,
-        // The Latin supplement and extensions, the IPA extensions and
-        // spacing modifier letters, Latin Extended-D and the Latin ligatures,
-        // which Word draws from `w:hAnsi`. The IPA and modifier blocks are
-        // Latin script by Unicode even though this workspace's shaping table
-        // stops at U+024F, so their slot is not in doubt either.
-        0x00c0..=0x02ff | 0x1e00..=0x1eff | 0xa720..=0xa7ff | 0xfb00..=0xfb1c => {
+        // The Latin letters past the seven-bit range and the IPA extensions,
+        // which Word draws from `w:hAnsi`. The multiplication and division
+        // signs between them are ambiguous, as are the spacing modifier
+        // letters and the Latin ligatures.
+        0x00c0..=0x00d6 | 0x00d8..=0x00f6 | 0x00f8..=0x02af | 0x1e00..=0x1eff | 0xa720..=0xa7ff => {
             WordFontSlot::HighAnsi
         }
         // Word's ambiguous set. Only here does `w:hint` decide, and without
         // one the seven-bit range keeps `w:ascii` and everything above it
-        // takes `w:hAnsi`, which is what each did before slots existed.
+        // takes `w:hAnsi`. An `eastAsia` hint moves neither the seven-bit
+        // range nor the Latin-1 signs listed here, as measured in
+        // Word 16.118.
         _ => match hint {
-            Some("eastAsia") => WordFontSlot::EastAsia,
             Some("cs") => WordFontSlot::ComplexScript,
             _ if codepoint <= 0x007f => WordFontSlot::Ascii,
+            _ if codepoint <= 0x00a0
+                || matches!(
+                    character,
+                    '¢' | '£' | '¥' | '¦' | '©' | '«' | '¬' | '®' | 'µ' | '»'
+                ) =>
+            {
+                WordFontSlot::HighAnsi
+            }
+            Some("eastAsia") => WordFontSlot::EastAsia,
             _ => WordFontSlot::HighAnsi,
         },
     }
@@ -27430,9 +27477,9 @@ fn word_font_slot(character: char, hint: Option<&str>) -> WordFontSlot {
 
 /// The `w:rFonts` slot a whole run resolves through.
 ///
-/// One family is resolved per run, because `resolve_font_for_text` already
-/// picks one face for the run's entire text and replaces it wholesale when it
-/// cannot draw the run.
+/// It gives the run its base metrics, and the slot of every character in a run with
+/// complex-script text. What each character of any other run is drawn from
+/// comes from `word_font_slot_ranges`.
 ///
 /// Only an alphabetic character claims a slot. Spaces, digits and punctuation
 /// take whatever the letters take, so they do not decide it while a letter is
@@ -27613,14 +27660,141 @@ pub fn resolve_font_family(
     .map(str::to_owned)
 }
 
+fn word_run_font_hint(rpr: &CT_RPr) -> Option<&str> {
+    if rpr.font_hint.is_none() && (rpr.rtl == Some(true) || rpr.complex_script == Some(true)) {
+        Some("cs")
+    } else {
+        rpr.font_hint.as_deref()
+    }
+}
+
 fn word_font_slot_for_run(text: &str, rpr: &CT_RPr) -> WordFontSlot {
-    let hint =
-        if rpr.font_hint.is_none() && (rpr.rtl == Some(true) || rpr.complex_script == Some(true)) {
-            Some("cs")
-        } else {
-            rpr.font_hint.as_deref()
+    word_font_slot_for_text(text, word_run_font_hint(rpr))
+}
+
+/// Partition run text by the `w:rFonts` slot of each character, as Word does.
+///
+/// A joiner, a variation selector or a combining mark stays with the
+/// character before it. Text with a complex-script character keeps the one
+/// slot of the whole run, because its size, weight and direction come from
+/// that slot too.
+fn word_font_slot_ranges(
+    text: &str,
+    rpr: &CT_RPr,
+    run_slot: WordFontSlot,
+) -> Vec<(WordFontSlot, std::ops::Range<usize>)> {
+    let hint = word_run_font_hint(rpr);
+    let mut ranges: Vec<(WordFontSlot, std::ops::Range<usize>)> = Vec::new();
+    for (start, character) in text.char_indices() {
+        let end = start + character.len_utf8();
+        let attached = matches!(
+            character,
+            '\u{0300}'..='\u{036f}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+        );
+        let slot = word_font_slot(character, hint);
+        if slot == WordFontSlot::ComplexScript {
+            return vec![(run_slot, 0..text.len())];
+        }
+        match ranges.last_mut() {
+            Some((last, range)) if attached || *last == slot => range.end = end,
+            _ => ranges.push((slot, start..end)),
+        }
+    }
+    ranges
+}
+
+/// Partition run text by font family, one family for each slot it uses.
+///
+/// `run_family` is the family of `run_slot`. `family_for_slot` resolves any
+/// slot from the characters that the text has in it.
+fn word_font_family_ranges(
+    text: &str,
+    rpr: &CT_RPr,
+    run_slot: WordFontSlot,
+    run_family: Option<&str>,
+    family_for_slot: impl Fn(WordFontSlot, &str) -> Option<String>,
+) -> Vec<(Option<String>, std::ops::Range<usize>)> {
+    let ranges = word_font_slot_ranges(text, rpr, run_slot);
+    if ranges.iter().all(|(slot, _)| *slot == run_slot) {
+        return vec![(run_family.map(str::to_owned), 0..text.len())];
+    }
+    let mut families: Vec<(WordFontSlot, Option<String>)> = Vec::new();
+    let mut spans: Vec<(Option<String>, std::ops::Range<usize>)> = Vec::new();
+    for (slot, range) in &ranges {
+        let family = match families.iter().find(|(known, _)| known == slot) {
+            Some((_, family)) => family.clone(),
+            None => {
+                let slot_text: String = ranges
+                    .iter()
+                    .filter(|(other, _)| other == slot)
+                    .map(|(_, range)| &text[range.clone()])
+                    .collect();
+                let family = family_for_slot(*slot, &slot_text);
+                families.push((*slot, family.clone()));
+                family
+            }
         };
-    word_font_slot_for_text(text, hint)
+        match spans.last_mut() {
+            Some((last, span)) if *last == family => span.end = range.end,
+            _ => spans.push((family, range.clone())),
+        }
+    }
+    spans
+}
+
+/// The size and baseline shift of run text from its `w:vertAlign` and
+/// `w:position`.
+fn word_script_placement(
+    fm: &FontManager,
+    font_id: FontId,
+    size: f64,
+    rpr: &CT_RPr,
+) -> Result<(f64, f64)> {
+    let (size, shift) = match rpr.vert_align.as_deref() {
+        Some("superscript") => fm.word_script_placement(font_id, size, true)?,
+        Some("subscript") => fm.word_script_placement(font_id, size, false)?,
+        _ => (size, 0.0),
+    };
+    Ok((
+        size,
+        shift
+            + rpr
+                .position
+                .map_or(0.0, |half_points| f64::from(half_points) / 2.0),
+    ))
+}
+
+type WordFontSpan<'a> = (Option<&'a str>, FontId, std::ops::Range<usize>);
+
+/// Resolve the family ranges of run text to faces that cover each character.
+fn split_family_ranges_by_coverage<'a>(
+    fm: &mut FontManager,
+    text: &str,
+    family_ranges: &'a [(Option<String>, std::ops::Range<usize>)],
+    east_asia_family: Option<&str>,
+    bold: bool,
+    italic: bool,
+) -> Result<Vec<WordFontSpan<'a>>> {
+    let mut spans = Vec::with_capacity(family_ranges.len());
+    for (family, range) in family_ranges {
+        let family = family.as_deref();
+        let covered = fm.split_run_by_font_coverage_with_east_asia(
+            family,
+            east_asia_family,
+            bold,
+            italic,
+            &text[range.clone()],
+        )?;
+        spans.extend(covered.into_iter().map(|(font_id, covered)| {
+            (
+                family,
+                font_id,
+                range.start + covered.start..range.start + covered.end,
+            )
+        }));
+    }
+    Ok(spans)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28999,49 +29173,63 @@ fn push_annotation_text_piece(
         word_body_font_size_for_slot(effective_rpr, slot, ImplicitRunSizeDefault::Standard)
     });
     let (bold, italic) = word_run_bold_italic(effective_rpr, slot);
-    let family = resolve_east_asia_theme_font(
+    let theme_lang = fm.east_asia_theme_lang();
+    let family_for_slot = |slot: WordFontSlot, slot_text: &str| {
+        resolve_east_asia_theme_font(
+            effective_rpr,
+            context.theme,
+            context.chart_theme,
+            slot,
+            theme_lang,
+            slot_text,
+        )
+        .or_else(|| resolve_font_family(effective_rpr, context.theme, slot))
+    };
+    let run_family = family_for_slot(slot, &text);
+    let family_ranges = word_font_family_ranges(
+        &text,
         effective_rpr,
-        context.theme,
-        context.chart_theme,
         slot,
-        fm.east_asia_theme_lang(),
-        &text,
-    )
-    .or_else(|| resolve_font_family(effective_rpr, context.theme, slot));
-    let font_id = fm.resolve_font_for_text(family.as_deref(), bold, italic, &text)?;
-    let shaped = fm.shape_text_with_features(
-        font_id,
-        &text,
-        font_size,
-        style_resolver::word_kerning_enabled(effective_rpr),
-        style_resolver::word_ligatures(effective_rpr),
-    )?;
-    let metrics = fm.metrics(font_id, font_size)?;
-    fm.record_font_contribution(font_id, family.as_deref(), &text)?;
-    line.ascent = line.ascent.max(metrics.ascent.max(0.0));
-    line.descent = line.descent.max(metrics.descent.max(0.0));
-    line.pieces.push(AnnotationPiece::Text(GlyphRun {
-        origin: Point {
-            x: line.width,
-            y: 0.0,
-        },
-        font_id,
-        font_size,
-        glyph_ids: shaped.glyph_ids,
-        advances: shaped.advances,
-        text,
-        source: None,
-        color: resolve_run_color(effective_rpr, context.theme, context.automatic_color),
-        bold,
-        italic,
-        field_kind: None,
-        field_source: None,
-        note: None,
-        note_reference_source: None,
-        tab_aligned: None,
-        horizontal_scale: None,
-    }));
-    line.width += shaped.width;
+        run_family.as_deref(),
+        family_for_slot,
+    );
+    for (family, range) in family_ranges {
+        let text = text[range].to_owned();
+        let font_id = fm.resolve_font_for_text(family.as_deref(), bold, italic, &text)?;
+        let shaped = fm.shape_text_with_features(
+            font_id,
+            &text,
+            font_size,
+            style_resolver::word_kerning_enabled(effective_rpr),
+            style_resolver::word_ligatures(effective_rpr),
+        )?;
+        let metrics = fm.metrics(font_id, font_size)?;
+        fm.record_font_contribution(font_id, family.as_deref(), &text)?;
+        line.ascent = line.ascent.max(metrics.ascent.max(0.0));
+        line.descent = line.descent.max(metrics.descent.max(0.0));
+        line.pieces.push(AnnotationPiece::Text(GlyphRun {
+            origin: Point {
+                x: line.width,
+                y: 0.0,
+            },
+            font_id,
+            font_size,
+            glyph_ids: shaped.glyph_ids,
+            advances: shaped.advances,
+            text,
+            source: None,
+            color: resolve_run_color(effective_rpr, context.theme, context.automatic_color),
+            bold,
+            italic,
+            field_kind: None,
+            field_source: None,
+            note: None,
+            note_reference_source: None,
+            tab_aligned: None,
+            horizontal_scale: None,
+        }));
+        line.width += shaped.width;
+    }
     Ok(())
 }
 
@@ -33455,71 +33643,61 @@ fn apply_word_comment_margin_and_balloons(
                 let underline = convert::underline(rpr.underline).is_some();
                 let underline_color = resolve_underline_color(&rpr, input.theme.as_ref());
                 let strike = rpr.strike.unwrap_or(false) || rpr.dstrike.unwrap_or(false);
-                let resolve_span_font =
-                    |fm: &mut FontManager, txt: &str| -> Result<(FontId, bool, bool)> {
+                let push_text =
+                    |fm: &mut FontManager, spans: &mut Vec<_>, txt: &str| -> Result<()> {
                         let slot = word_font_slot_for_run(txt, &rpr);
                         let (span_bold, span_italic) = word_run_bold_italic(&rpr, slot);
-                        let family = resolve_east_asia_theme_font(
+                        let theme_lang = fm.east_asia_theme_lang();
+                        let family_for_slot = |slot: WordFontSlot, slot_text: &str| {
+                            resolve_east_asia_theme_font(
+                                &rpr,
+                                input.theme.as_ref(),
+                                Some(&input.chart_theme),
+                                slot,
+                                theme_lang,
+                                slot_text,
+                            )
+                            .or_else(|| resolve_font_family(&rpr, input.theme.as_ref(), slot))
+                        };
+                        let run_family = family_for_slot(slot, txt);
+                        for (family, range) in word_font_family_ranges(
+                            txt,
                             &rpr,
-                            input.theme.as_ref(),
-                            Some(&input.chart_theme),
                             slot,
-                            fm.east_asia_theme_lang(),
-                            txt,
-                        )
-                        .or_else(|| resolve_font_family(&rpr, input.theme.as_ref(), slot));
-                        let fid = fm.resolve_font_for_text(
-                            family.as_deref().or(default_comment_body_family),
-                            span_bold,
-                            span_italic,
-                            txt,
-                        )?;
-                        Ok((fid, span_bold, span_italic))
+                            run_family.as_deref(),
+                            family_for_slot,
+                        ) {
+                            let font_id = fm.resolve_font_for_text(
+                                family.as_deref().or(default_comment_body_family),
+                                span_bold,
+                                span_italic,
+                                &txt[range.clone()],
+                            )?;
+                            push_span(
+                                spans,
+                                font_id,
+                                span_bold,
+                                span_italic,
+                                color,
+                                underline,
+                                underline_color,
+                                strike,
+                                &txt[range],
+                            );
+                        }
+                        Ok(())
                     };
                 for content in &pr.run.content {
                     match content {
                         RunContent::Text(t) => {
-                            let (font_id, bold, italic) = resolve_span_font(fm, &t.text)?;
-                            push_span(
-                                &mut cur_spans,
-                                font_id,
-                                bold,
-                                italic,
-                                color,
-                                underline,
-                                underline_color,
-                                strike,
-                                &t.text,
-                            );
+                            push_text(fm, &mut cur_spans, &t.text)?;
                         }
                         RunContent::Tab => {
-                            let (font_id, bold, italic) = resolve_span_font(fm, " ")?;
-                            push_span(
-                                &mut cur_spans,
-                                font_id,
-                                bold,
-                                italic,
-                                color,
-                                underline,
-                                underline_color,
-                                strike,
-                                " ",
-                            );
+                            push_text(fm, &mut cur_spans, " ")?;
                         }
                         RunContent::Field(field) => {
                             if let Some(text) = field.effective_projected_text() {
-                                let (font_id, bold, italic) = resolve_span_font(fm, &text)?;
-                                push_span(
-                                    &mut cur_spans,
-                                    font_id,
-                                    bold,
-                                    italic,
-                                    color,
-                                    underline,
-                                    underline_color,
-                                    strike,
-                                    &text,
-                                );
+                                push_text(fm, &mut cur_spans, &text)?;
                             }
                         }
                         RunContent::Symbol { font, char_code } => {
@@ -33550,36 +33728,13 @@ fn apply_word_comment_margin_and_balloons(
                         RunContent::SpecialCharacter(
                             rdocx_oxml::text::SpecialCharacter::NoBreakHyphen,
                         ) => {
-                            let (font_id, bold, italic) = resolve_span_font(fm, "\u{2011}")?;
-                            push_span(
-                                &mut cur_spans,
-                                font_id,
-                                bold,
-                                italic,
-                                color,
-                                underline,
-                                underline_color,
-                                strike,
-                                "\u{2011}",
-                            );
+                            push_text(fm, &mut cur_spans, "\u{2011}")?;
                         }
                         RunContent::Ruby(ruby) => {
                             for base in ruby.base_runs() {
                                 let base_text = base.text();
                                 if !base_text.is_empty() {
-                                    let (font_id, bold, italic) =
-                                        resolve_span_font(fm, &base_text)?;
-                                    push_span(
-                                        &mut cur_spans,
-                                        font_id,
-                                        bold,
-                                        italic,
-                                        color,
-                                        underline,
-                                        underline_color,
-                                        strike,
-                                        &base_text,
-                                    );
+                                    push_text(fm, &mut cur_spans, &base_text)?;
                                 }
                             }
                         }
@@ -34794,7 +34949,7 @@ mod tests {
         let before_neighbor = engine.paragraph_cache_counts();
         let with_neighbor = engine.layout(&input).unwrap();
         assert_layout_results_equal(&with_neighbor, &cold(&input));
-        let old_size = 11.0 * 0.58;
+        let old_size = 7.0;
         let neighbor_runs = script_runs(&with_neighbor);
         assert!(!neighbor_runs.is_empty());
         assert!(neighbor_runs.iter().all(|run| run.1 == old_size));
@@ -43196,7 +43351,8 @@ mod tests {
             assert_eq!(result["é"], result["serif"]);
             assert_eq!(result["namedstyle"], result["sans"]);
             assert_eq!(result["theme"], "Carlito");
-            for retained in ["Ω", "mix", "漢"] {
+            assert_eq!(result["mix"], result["serif"]);
+            for retained in ["Ω", "漢"] {
                 assert_eq!(
                     result.get(retained),
                     no_defaults.get(retained),
@@ -43210,6 +43366,136 @@ mod tests {
             }
             assert_ne!(result["sans"], result["serif"]);
             assert_eq!(input.styles, before);
+        }
+    }
+
+    /// Word 16.118 draws the digits, the spaces and the seven-bit punctuation
+    /// of a Korean run from `w:ascii`, with and without an eastAsia hint.
+    #[test]
+    fn spaced_cells_draw_boxes_of_their_own_inside_the_frame_of_the_table() {
+        let edges = ["top", "left", "bottom", "right", "insideH", "insideV"]
+            .map(|edge| format!(r#"<w:{edge} w:val="single" w:sz="8" w:color="000000"/>"#))
+            .concat();
+        let cell = |properties: &str| {
+            format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>{properties}</w:tcPr><w:p/></w:tc>"#
+            )
+        };
+        let exact = r#"<w:trPr><w:trHeight w:val="600" w:hRule="exact"/></w:trPr>"#;
+        let shaded = r#"<w:shd w:val="clear" w:color="auto" w:fill="00CCFF"/>"#;
+        let mut input = make_input_with_text("");
+        input.document = CT_Document::from_xml(
+            format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+                <w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:tblCellSpacing w:w="100" w:type="dxa"/><w:tblBorders>{edges}</w:tblBorders><w:shd w:val="clear" w:color="auto" w:fill="FFCC00"/><w:tblLayout w:type="fixed"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>
+                <w:tr>{exact}{}{}</w:tr><w:tr>{exact}{}{}</w:tr></w:tbl><w:p/></w:body></w:document>"#,
+                cell(r#"<w:vMerge w:val="restart"/>"#),
+                cell(shaded),
+                cell("<w:vMerge/>"),
+                cell(""),
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let output = deterministic_layout(&input);
+        let (mut across, mut down, mut fills) = (Vec::new(), Vec::new(), Vec::new());
+        oxml_layout::walk(&output.pages[0].elements, &mut |element, _| match element {
+            PositionedElement::Line { start, end, .. } if start.y == end.y => {
+                across.push((start.y, start.x, end.x));
+            }
+            PositionedElement::Line { start, end, .. } => down.push((start.x, start.y, end.y)),
+            PositionedElement::FilledRect { rect, color } => fills.push((*rect, *color)),
+            _ => {}
+        });
+        let left = down.iter().map(|line| line.0).fold(f64::MAX, f64::min);
+        let top = across.iter().map(|line| line.0).fold(f64::MAX, f64::min) - 0.5;
+        let near = |line: &(f64, f64, f64), origin: (f64, f64), expected: (f64, f64, f64)| {
+            (line.0 - origin.0 - expected.0).abs() < 0.01
+                && (line.1 - origin.1 - expected.1).abs() < 0.01
+                && (line.2 - origin.1 - expected.2).abs() < 0.01
+        };
+        // The frame, the merged box, then the two boxes beside it: 85pt wide
+        // each, 5pt from the grid line between them and 10pt from the frame.
+        let height = 30.0 + 6.0 + 30.0 + 11.0 + 1.0;
+        for expected in [
+            (0.5, -0.5, 200.5),
+            (height - 0.5, -0.5, 200.5),
+            (11.5, 10.0, 95.0),
+            (66.5, 10.0, 95.0),
+            (11.5, 105.0, 190.0),
+            (30.5, 105.0, 190.0),
+            (41.5, 105.0, 190.0),
+            (66.5, 105.0, 190.0),
+        ] {
+            assert!(
+                across.iter().any(|line| near(line, (top, left), expected)),
+                "no line across at {expected:?} in {across:?} from {top} {left}"
+            );
+        }
+        for expected in [
+            (0.0, 0.0, height),
+            (10.5, 11.0, 67.0),
+            (94.5, 11.0, 67.0),
+            (105.5, 11.0, 31.0),
+            (105.5, 41.0, 67.0),
+            (200.0, 0.0, height),
+        ] {
+            assert!(
+                down.iter().any(|line| near(line, (left, top), expected)),
+                "no line down at {expected:?} in {down:?} from {left} {top}"
+            );
+        }
+        assert_eq!(across.len() + down.len(), 8 + 8);
+        // The cell's own shade fills its box, the table's only what is free.
+        let area = |wanted: &str| {
+            fills
+                .iter()
+                .filter(|(_, color)| *color == Color::from_hex(wanted))
+                .map(|(rect, _)| rect.width * rect.height)
+                .sum::<f64>()
+        };
+        assert!((area("00CCFF") - 83.0 * 18.0).abs() < 0.01);
+        let boxes = 83.0 * (54.0 + 18.0 + 24.0);
+        assert!((area("FFCC00") - (200.0 * height - boxes)).abs() < 0.01);
+    }
+
+    #[test]
+    fn digits_between_hangul_take_the_ascii_font() {
+        for hint in ["", r#" w:hint="eastAsia""#] {
+            let mut input = make_input_with_text("");
+            input.document = CT_Document::from_xml(format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+                <w:p><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Courier New" w:eastAsia="Malgun Gothic"{hint}/></w:rPr><w:t>가8나(é다</w:t></w:r></w:p>
+                </w:body></w:document>"#
+            ).as_bytes()).unwrap();
+            let output = deterministic_layout(&input);
+            let drawn: Vec<(String, String)> = compatibility_page_elements(&output.pages[0])
+                .iter()
+                .filter_map(|element| {
+                    let (text, font_id) = match element {
+                        PositionedElement::Text(run) => (&run.text, run.font_id),
+                        PositionedElement::MultilingualText(run) => {
+                            (&run.logical_text, run.font_id)
+                        }
+                        _ => return None,
+                    };
+                    let face = output.fonts.iter().find(|font| font.id == font_id)?;
+                    Some((text.clone(), face.family.clone()))
+                })
+                .collect();
+            let korean = drawn[0].1.clone();
+            assert!(!korean.starts_with("Liberation"), "{drawn:?}");
+            let expected = [
+                ("가", korean.as_str()),
+                ("8", "Liberation Sans"),
+                ("나", korean.as_str()),
+                ("(", "Liberation Sans"),
+                ("é", "Liberation Mono"),
+                ("다", korean.as_str()),
+            ]
+            .map(|(text, face)| (text.to_owned(), face.to_owned()));
+            assert_eq!(drawn, expected, "{hint}");
         }
     }
 
@@ -44446,13 +44732,13 @@ mod tests {
                     assert_eq!(markers.len(), 1);
                     assert!(!body_baselines.is_empty());
                     assert!(
-                        (markers[0].0 - 11.6).abs() < 1e-9,
+                        (markers[0].0 - 13.0).abs() < 1e-9,
                         "{stream:?} styled={styled} {markers:?}"
                     );
                     assert!(
-                        (body_baselines[0] - markers[0].1 - (6.6 + position as f64 / 2.0)).abs()
-                            < 1e-9,
-                        "{stream:?} styled={styled} {markers:?}"
+                        (body_baselines[0] - markers[0].1 - (6.665 + position as f64 / 2.0)).abs()
+                            < 0.01,
+                        "{stream:?} styled={styled} {markers:?} {body_baselines:?}"
                     );
                 }
             }
@@ -52247,6 +52533,7 @@ mod tests {
                     offset_left: 0.0,
                     table_borders: None,
                     legacy_three_line_split: false,
+                    cell_spacing: None,
                 },
                 table::TableRow {
                     structure_id: None,
@@ -52259,6 +52546,7 @@ mod tests {
                     offset_left: 0.0,
                     table_borders: None,
                     legacy_three_line_split: false,
+                    cell_spacing: None,
                 },
             ],
             header_row_indices: vec![0],
@@ -56558,7 +56846,7 @@ mod tests {
         // on exactly the text a real document writes it for.
         for ambiguous in [
             '\u{2014}', '\u{2022}', '\u{2026}', '\u{24ff}', '\u{25a0}', '\u{03b1}', '\u{0410}',
-            '7', '\u{0085}',
+            '×', '÷', '§', '°', '½', 'ˇ', 'ﬁ',
         ] {
             assert_eq!(
                 word_font_slot(ambiguous, Some("eastAsia")),
@@ -56582,6 +56870,24 @@ mod tests {
         // existed.
         assert_eq!(word_font_slot('7', None), WordFontSlot::Ascii);
         assert_eq!(word_font_slot('\u{2014}', None), WordFontSlot::HighAnsi);
+
+        // Word keeps these where they are under an eastAsia hint and a cs hint
+        // still moves them.
+        for (kept, slot) in [
+            ('7', WordFontSlot::Ascii),
+            (' ', WordFontSlot::Ascii),
+            ('(', WordFontSlot::Ascii),
+            ('©', WordFontSlot::HighAnsi),
+            ('«', WordFontSlot::HighAnsi),
+            ('µ', WordFontSlot::HighAnsi),
+        ] {
+            assert_eq!(word_font_slot(kept, Some("eastAsia")), slot, "{kept:?}");
+            assert_eq!(
+                word_font_slot(kept, Some("cs")),
+                WordFontSlot::ComplexScript,
+                "{kept:?} follows a cs hint"
+            );
+        }
 
         // A character whose codepoint settles its own script ignores the hint
         // entirely.
@@ -56970,8 +57276,12 @@ mod tests {
         // S4 of the pass 3 review. The hint must reach the run-level answer,
         // not only the per-character one.
         assert_eq!(
-            word_font_slot_for_text("2026", Some("eastAsia")),
+            word_font_slot_for_text("\u{2014}", Some("eastAsia")),
             WordFontSlot::EastAsia
+        );
+        assert_eq!(
+            word_font_slot_for_text("2026", Some("eastAsia")),
+            WordFontSlot::Ascii
         );
         assert_eq!(
             word_font_slot_for_text(", ", Some("cs")),
@@ -84362,7 +84672,7 @@ mod tests {
             "body endnote references must default to LowerRoman i/ii"
         );
 
-        // N4: Unstyled note-body markers stay 10pt; styled FootnoteReference stays 5.8pt superscript.
+        // N4: Unstyled note-body markers stay 10pt; styled FootnoteReference stays 6.5pt superscript.
         assert!(
             (fn1_ref.1 - 10.0).abs() < 0.05 && (en1_ref.1 - 10.0).abs() < 0.05,
             "unstyled note-body markers must keep full 10pt note font size (fn1={:.2}, en1={:.2})",
@@ -84370,8 +84680,8 @@ mod tests {
             en1_ref.1
         );
         assert!(
-            (fn2_ref.1 - 5.8).abs() < 0.1 && fn2_ref.2 < fn2_body.2 - 2.0,
-            "styled FootnoteReference marker must remain 5.8pt superscript (size={:.2}, dy={:.2})",
+            (fn2_ref.1 - 6.5).abs() < 0.1 && fn2_ref.2 < fn2_body.2 - 2.0,
+            "styled FootnoteReference marker must remain 6.5pt superscript (size={:.2}, dy={:.2})",
             fn2_ref.1,
             fn2_body.2 - fn2_ref.2
         );

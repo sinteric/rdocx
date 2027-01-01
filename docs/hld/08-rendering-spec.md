@@ -1046,20 +1046,25 @@ recorded deliberate divergence, reachable only on a producer document the
 caller never edited, since setting either form through the facade clears the
 other.
 
-Which slot that is comes from the run's own characters. A character whose
-codepoint settles its own script selects one of the four `w:rFonts` slots,
-`w:ascii`, `w:hAnsi`, `w:eastAsia`, or `w:cs`, and ignores
-`w:rFonts/@w:hint`. Every other character belongs to Word's ambiguous set, the
-punctuation, symbols, digits, Greek and Cyrillic that belong to no script in
-particular, and there the hint decides. That is what the attribute is for, so
-classifying the ambiguous set by codepoint would leave it inert on exactly the
-characters a document writes it for. Without a hint the seven-bit range keeps
-`w:ascii` and everything above it takes `w:hAnsi`. When a run sets `w:rtl` or
-`w:cs` with no explicit `w:rFonts/@w:hint`, the ambiguous pass defaults its
-hint to `cs` so non-alphabetic runs such as RTL punctuation or digits resolve
-through `w:cs` while alphabetic Latin letters still stay in `w:ascii`. Runs
-resolving to the complex-script slot honor `w:szCs` (falling back to `w:sz`),
-`w:bCs` (falling back to `w:b`), and `w:iCs` (falling back to `w:i`).
+Which slot that is comes from each character, as measured in Word 16.118 for
+macOS. Hangul, ideographs, Kana, East Asian punctuation and fullwidth forms take
+`w:eastAsia`, complex scripts take `w:cs`, and the seven-bit range takes
+`w:ascii`, whatever `w:rFonts/@w:hint` says. A digit or a space between two
+Hangul words is therefore drawn from `w:ascii`. Everything else is `w:hAnsi`
+without a hint. With `w:hint="eastAsia"`, dashes, quotation marks, arrows,
+mathematical and box-drawing signs, Greek, Cyrillic, `×`, `÷`, the remaining
+Latin-1 signs, spacing modifiers from U+02B0 and the ligatures from U+FB00 take
+`w:eastAsia`. Letters do not: U+00C0 to U+02AF, U+1E00 to U+1EFF and U+A720 to
+U+A7FF keep `w:hAnsi`, and so do `¢ £ ¥ ¦ © « ¬ ® µ »` and everything up to
+U+00A0. When a run sets `w:rtl` or `w:cs` with no explicit hint, the ambiguous
+characters default to `w:cs`, so RTL punctuation and digits resolve through it
+while Latin letters stay in `w:ascii`. Text resolving to the complex-script slot
+honors `w:szCs` (falling back to `w:sz`), `w:bCs` (falling back to `w:b`), and
+`w:iCs` (falling back to `w:i`).
+
+With the hint and a Chinese `w:lang/@w:eastAsia`, Word also draws the Pinyin
+letters (`à á è é ê ì í ò ó ù ú ü`, U+0100 to U+02AF and U+1E00 to U+1EFF) from
+`w:eastAsia`. That exception is a known divergence and is not applied.
 
 The slot boundaries are not the language-slot boundaries, because Word draws
 Devanagari and Thai from `w:cs` while their language still comes from
@@ -1068,30 +1073,13 @@ claims the same set the font table does, since a character East Asian to one
 and unclaimed by the other would be attached to the preceding slot and take
 the wrong language.
 
-One family is resolved per run, and when a run mixes characters covered by that
-primary face with characters it cannot draw, text emission splits only the
-uncovered spans onto a covering fallback face while keeping the covered spans
-and run base metrics on the primary face. Only an alphabetic character claims a slot, so spaces,
-digits, and punctuation take whatever the rest of the run takes. A run with no
-letter at all has nothing to follow, so its own remaining characters decide
-under the same consensus rule, after the `w:ascii` candidates among them are
-dropped, since `w:ascii` is also what a disagreement gives. That is how a run
-of East Asian punctuation or fullwidth digits reaches `w:eastAsia`.
-
-A run whose alphabetic characters disagree keeps the `w:ascii` slot, because
-preferring either half would be wrong for the other. Word draws the halves
-from two different slots, so this is a known divergence, recorded under rule 5
-of `.claude/skills/differential-testing.md`. It has three costs. A mixed Latin
-and East Asian run keeps the `w:ascii` family for its East Asian half, and
-resolving such a run through `w:eastAsia` instead would trade that for
-breaking the Latin half, which is the more common shape. A run with no letter
-whose remaining characters disagree, an ideographic comma beside an em dash,
-loses `w:eastAsia` for its ideographic half the same way. And `w:hAnsi` is
-reachable only by a run with no ASCII letter in it, since an accented word
-almost always carries unaccented letters too and the two disagree. All three
-costs are bounded by `w:hAnsi` and every other slot falling back to the
-`w:ascii` family, so a run resolves to a named family either way. A run of ASCII
-resolves exactly as it did before slots existed.
+A run is cut into one span for each stretch of characters with the same family.
+Body runs, stored field results, annotations and comment balloons use the same
+cut. A run with complex-script text is the exception: its size, weight and
+direction come from that slot too, so it keeps the one slot its letters agree
+on, or `w:ascii` when they disagree. Within a span, text emission splits only the characters its face cannot
+draw onto a covering fallback face. Every slot falls back to the `w:ascii`
+family, so a run that names one family stays one span.
 
 Each slot reads its own theme attribute, so `majorEastAsia`, `minorEastAsia`,
 `majorBidi`, and `minorBidi` come from `w:eastAsiaTheme` and `w:cstheme`
@@ -1534,10 +1522,35 @@ is `w:wBefore` when present and otherwise the width of the `w:gridBefore`
 columns, measured on the row's own leading side, which is the trailing side of
 the logical grid for a bidirectional table. The table origin, the table width
 and every other row are unchanged, and the row's remaining cells occupy the
-grid columns they actually cover. A resolved `w:tblCellSpacing` follows ECMA-376 section 17.4.45 half-distance
-semantics: each cell edge carries one spacing width (`2 * w` between adjacent
-cells), and outer table edges carry twice the spacing width (`2 * w` between
-the table perimeter and outermost cells). A row-level value wins over the table's.
+grid columns they actually cover. 
+A resolved `w:tblCellSpacing` of `w` gives each cell a box of its own, as
+measured in Word 16.118 for macOS. Two boxes stand `2 * w` apart, and so do the
+outermost boxes and the table's edge. A row-level value wins over the table's,
+and a row with `w = 0` in a spaced table still has separate boxes, which then
+touch. In a table without spacing, only a row that sets it has boxes.
+
+- **Borders.** The table's outer border is drawn at the table's edge around all
+  of its rows on the page. Each box draws its cell's own border, the `w:tcBorders`
+  edge or else the table's `insideH` or `insideV`, on its outer sides too, and
+  outside the box, so the widths of those borders add to the insets. The boxes
+  of one row start and end on the same lines.
+- **Widths.** A `w:tcW` is the width of the box. Without an authored table width
+  the table is as wide as its boxes and gaps together. An authored width holds
+  the gaps, and the boxes share the rest: each gives up or gains in proportion
+  to what it has above its margins and borders. Tables whose cells give no width
+  keep the grid, which Word saves with the gaps in it, and so does an automatic
+  width whose boxes and gaps do not fit the available width.
+- **Heights.** A least height is the height of the boxes with their cell margins.
+  An exact height reaches from the top of the row, its gap and border included,
+  to the bottom of the boxes, and the gap below them comes on top.
+- **Merges.** A merged cell is one box over the whole span.
+- **Shading.** A cell's shade fills its box. A `w:shd` on the table itself fills
+  the gaps and the space up to the table's edge, and never the boxes. Without
+  spacing it draws nothing.
+- **Pages.** The table's frame closes at the bottom of a page and opens again on
+  the next, where the boxes start one gap below it. Word adds the thickness of
+  the frame there, and this renderer draws the frame within the gap.
+
 
 A `w:tblpPr` table is positioned rather than flowed. Its origin comes entirely
 from the resolved anchor, so `w:tblInd` does not contribute, and the flow
@@ -1853,8 +1866,8 @@ When it engages, each cell is measured twice through the production cell
 content path, once at a wide trial width for its maximum content width and once
 at a one-point trial width with character-level overlong word splitting disabled
 for the minimum, which is its longest unbreakable run. Intrinsic horizontal
-padding includes direct cell margins, row-level `w:tblPrEx` margins, and
-resolved row or table cell spacing so it matches the production pass. Measurement consumes a clone of the numbering state and discards its
+padding includes direct cell margins, row-level `w:tblPrEx` margins, and the gaps
+and borders around a cell's box so it matches the production pass. Measurement consumes a clone of the numbering state and discards its
 diagnostics, because the production pass that follows emits both for real. A
 cell's own `w:tcW` sets its preferred maximum width (whether narrower or wider
 than unwrapped content), never below its measured minimum. Single-column cells
@@ -4360,6 +4373,16 @@ DrawingML text opacity is deferred to F-X219 in S95.
 Generic text boxes retain their existing representation. Picture
 alpha and rotation are projected only from the admitted picture chain, then use the existing image group opacity and affine paint
 path. Ordinary pictures with no effects retain their existing representation.
+
+`w:vertAlign` takes its size and its offset from the face that draws the text, as
+measured in Word 16.118 for macOS with sixteen fonts. The size is the OS/2
+superscript or subscript `ySize` times the nominal size, rounded to half a
+point. The offset is the OS/2 `yOffset` times the nominal size, but never so
+much that the small text reaches past the line its nominal size makes: a
+superscript ends with that line's ascent and gap, and a subscript with its
+descent. A face whose superscript size or offset lies outside a quarter to three
+quarters of an em gets a size of 0.6, a rise of 0.4, and the lowest subscript
+that the line allows. `w:position` adds to the offset.
 
 Explicit superscript or subscript note references use the font size and
 baseline offset already resolved from effective run properties. A reference
